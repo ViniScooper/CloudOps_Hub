@@ -6,7 +6,8 @@ import { getApiUrl } from '../lib/api'
 
 export const initialServers: ServerType[] = [
   { id: 'oracle-prod', name: 'instance-bytedata', provider: 'Oracle Cloud (Always Free)', region: 'sa-saopaulo-1 (GRU)', ip: '137.131.185.243', status: 'Healthy', type: 'AMD EPYC (2 vCPUs)', cpu: '18', ram: '42', ramUsed: '401', ramTotal: '956', cacheUsed: '233', cachePct: '24', disk: '34', diskUsed: '15', diskTotal: '45', color: 'oracle' },
-  { id: 'oracle-micro-02', name: 'cloudops-micro-02', provider: 'Oracle Cloud (Always Free)', region: 'sa-saopaulo-1 (GRU)', ip: '137.131.187.54', status: 'Healthy', type: 'VM.Standard.E2.1.Micro', cpu: '2', ram: '21', ramUsed: '207', ramTotal: '956', cacheUsed: '278', cachePct: '29', disk: '5', diskUsed: '2.4', diskTotal: '49', color: 'oracle' }
+  { id: 'oracle-micro-02', name: 'cloudops-micro-02', provider: 'Oracle Cloud (Always Free)', region: 'sa-saopaulo-1 (GRU)', ip: '137.131.187.54', status: 'Healthy', type: 'VM.Standard.E2.1.Micro', cpu: '2', ram: '21', ramUsed: '207', ramTotal: '956', cacheUsed: '278', cachePct: '29', disk: '5', diskUsed: '2.4', diskTotal: '49', color: 'oracle' },
+  { id: 's23fe-homelab', name: 'Galaxy S23 FE (Ubuntu)', provider: 'Edge Homelab (Reverse SSH)', region: 'Recife · Túnel Fixo (:18022)', ip: '127.0.0.1', status: 'Healthy', type: 'ARM64 aarch64 (Ubuntu 26.04)', cpu: '12', ram: '65', ramUsed: '3716', ramTotal: '5628', cacheUsed: '1800', cachePct: '32', disk: '50', diskUsed: '53', diskTotal: '107', color: 'emerald' }
 ]
 
 export const initialContainers: ContainerItem[] = [
@@ -198,7 +199,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (savedServers) {
         try {
           const parsed = JSON.parse(savedServers)
-          if (Array.isArray(parsed) && parsed.length > 0) activeServers = parsed
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            if (isMaster) {
+              const missingDefaults = initialServers.filter(def => !parsed.some((p: ServerType) => p.id === def.id))
+              activeServers = [...parsed, ...missingDefaults]
+            } else {
+              activeServers = parsed
+            }
+          }
         } catch {}
       }
 
