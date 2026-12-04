@@ -217,8 +217,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         const targetServer = (savedActiveId && activeServers.find(s => s.id === savedActiveId || s.name === savedActiveId || s.ip === savedActiveId)) || activeServers[0]
         setServer(targetServer)
 
+        const isS23 = targetServer?.id === 's23fe-homelab'
         const isVirgin = targetServer?.id === 'oracle-micro-02' || targetServer?.ip === '137.131.187.54' || targetServer?.name === 'cloudops-micro-02'
-        if (isVirgin) {
+        if (isS23) {
+          setContainers([])
+          setProxyHosts([])
+          setBuckets([])
+        } else if (isVirgin) {
           setContainers([
             {
               name: 'nginx-proxy',
@@ -418,9 +423,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
     doAction(`Contexto alterado para ${item.name}`)
 
+    const isS23 = item.id === 's23fe-homelab'
     const isVirgin = item.id === 'oracle-micro-02' || item.ip === '137.131.187.54' || item.name === 'cloudops-micro-02'
 
-    if (isVirgin) {
+    if (isS23) {
+      setContainers([])
+      setProxyHosts([])
+      setBuckets([])
+    } else if (isVirgin) {
       const savedContainers = localStorage.getItem(`cloudops_containers_${item.id}`)
       if (savedContainers) {
         try { setContainers(JSON.parse(savedContainers)) } catch (e) {
