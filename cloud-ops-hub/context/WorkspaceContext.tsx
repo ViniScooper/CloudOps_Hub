@@ -291,6 +291,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   async function fetchLiveContainers(targetServer?: ServerType | null) {
     const s = targetServer || server
     if (!s) return
+    if (s.id === 's23fe-homelab') {
+      setContainers([])
+      return
+    }
     const ipParam = s.ip ? `?ip=${encodeURIComponent(s.ip)}` : ''
 
     try {
@@ -310,10 +314,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   async function fetchLiveSystemMetrics(targetServer?: ServerType | null) {
     const s = targetServer || server
     if (!s) return
-    const ipParam = s.ip ? `?ip=${encodeURIComponent(s.ip)}` : ''
+    const endpoint = s.id === 's23fe-homelab'
+      ? '/api/servers/s23fe-metrics'
+      : `/api/system/metrics${s.ip ? `?ip=${encodeURIComponent(s.ip)}` : ''}`
 
     try {
-      const res = await fetch(getApiUrl(`/api/system/metrics${ipParam}`))
+      const res = await fetch(getApiUrl(endpoint))
       if (res.ok) {
         const data = await res.json()
         if (data.success && data.metrics) {
@@ -364,6 +370,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   async function fetchLiveNginxHosts(targetServer?: ServerType | null) {
     const s = targetServer || server
     if (!s) return
+    if (s.id === 's23fe-homelab') {
+      setProxyHosts([])
+      return
+    }
     const ipParam = s.ip ? `?ip=${encodeURIComponent(s.ip)}` : ''
 
     try {

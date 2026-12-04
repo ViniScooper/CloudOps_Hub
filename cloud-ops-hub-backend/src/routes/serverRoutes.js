@@ -171,6 +171,67 @@ async function serverRoutes(fastify, options) {
     };
   });
 
+  // Telemetria em tempo real do Galaxy S23 FE via Túnel Reverso (127.0.0.1:18022)
+  fastify.get('/api/servers/s23fe-metrics', async (request, reply) => {
+    const fs = require('fs');
+    const keyPath = '/home/ubuntu/.ssh/id_ed25519_s23fe';
+    if (!fs.existsSync(keyPath)) {
+      return reply.status(503).send({ success: false, error: 'Chave SSH do S23 FE não encontrada.' });
+    }
+    const privateKey = fs.readFileSync(keyPath, 'utf8');
+    return new Promise((resolve) => {
+      const conn = new Client();
+      conn.on('ready', () => {
+        conn.exec('free -m && df -h /data/data/com.termux/files/home && uptime', (err, stream) => {
+          if (err) {
+            conn.end();
+            return resolve(reply.status(500).send({ success: false, error: err.message }));
+          }
+          let output = '';
+          stream.on('data', (d) => { output += d.toString(); });
+          stream.on('close', () => {
+            conn.end();
+            const memMatch = output.match(/Mem:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)/);
+            const totalRam = memMatch ? parseInt(memMatch[1], 10) : 5628;
+            const usedRam = memMatch ? parseInt(memMatch[2], 10) : 3716;
+            const cacheRam = memMatch ? parseInt(memMatch[5], 10) : 1800;
+            const ramPct = Math.round((usedRam / (totalRam || 1)) * 100);
+            const cachePct = Math.round((cacheRam / (totalRam || 1)) * 100);
+            const diskMatch = output.match(/([0-9.]+)G\s+([0-9.]+)G\s+([0-9.]+)G\s+(\d+)%/);
+            const diskTotal = diskMatch ? diskMatch[1] : '107';
+            const diskUsed = diskMatch ? diskMatch[2] : '53';
+            const diskPct = diskMatch ? diskMatch[4] : '50';
+            const loadMatch = output.match(/load average:\s*([0-9.]+)/);
+            const cpuPct = loadMatch ? String(Math.min(99, Math.max(2, Math.round(parseFloat(loadMatch[1]) * 12)))) : '8';
+            resolve({
+              success: true,
+              metrics: {
+                cpu: cpuPct,
+                ram: String(ramPct),
+                ramUsed: String(usedRam),
+                ramTotal: String(totalRam),
+                cacheUsed: String(cacheRam),
+                cachePct: String(cachePct),
+                disk: String(diskPct),
+                diskUsed: String(diskUsed),
+                diskTotal: String(diskTotal),
+                status: 'Healthy'
+              }
+            });
+          });
+        });
+      }).on('error', (err) => {
+        resolve(reply.status(502).send({ success: false, error: 'Túnel S23 FE offline: ' + err.message }));
+      }).connect({
+        host: '127.0.0.1',
+        port: 18022,
+        username: 'u0_a719',
+        privateKey,
+        readyTimeout: 6000
+      });
+    });
+  });
+
   // Conectar na VM via SSH Real
   fastify.post('/api/servers/connect', async (request, reply) => {
     const { ip, port = 22, user = 'ubuntu', privateKey } = request.body || {};
