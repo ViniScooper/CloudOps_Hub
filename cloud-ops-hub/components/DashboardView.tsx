@@ -69,11 +69,12 @@ export function DashboardView({
 
   const isMaster = (currentUser?.email || '').trim().toLowerCase() === 'vviniciuslourenco@gmail.com'
   const isMicro = isMaster && (server?.ip === '137.131.187.54' || server?.name?.includes('micro') || server?.id === 'oracle-micro-02')
+  const isS23 = server?.id === 's23fe-homelab' || server?.name?.includes('S23')
 
   return (
     <>
       {/* Gráfico de Telemetria em Tempo Real no Topo (Padrão Grafana / Datadog) */}
-      {isMaster && !isMicro && (
+      {isMaster && !isMicro && !isS23 && (
         <ResourceHistoryChart doAction={doAction} />
       )}
 
@@ -145,15 +146,36 @@ export function DashboardView({
         </button>
       </section>
 
-      {/* Threat Shield & Defesa de Borda (Dedicado e isolado por VM) */}
-      <ThreatShieldCard 
-        server={server} 
-        doAction={doAction} 
-        onNavigateToLogs={() => setActive('Docker')} 
-      />
+      {/* Threat Shield & Defesa de Borda (Dedicado e isolado por VM — não aplicável ao nó Edge S23 FE) */}
+      {!isS23 && (
+        <ThreatShieldCard 
+          server={server} 
+          doAction={doAction} 
+          onNavigateToLogs={() => setActive('Docker')} 
+        />
+      )}
 
-      {/* Robôs & Automações da VM Ativa (Exclusivo da conta Master) */}
-      {isMaster && (
+      {/* Card exclusivo de status do Edge Homelab (Galaxy S23 FE) */}
+      {isS23 && (
+        <section className="panel" style={{ marginTop: '20px', borderLeft: '3px solid #20d6c7' }}>
+          <div className="panel-header">
+            <div>
+              <h3>Galaxy S23 FE — Edge Homelab (Ubuntu 26.04 ARM64)</h3>
+              <p>Nó isolado via Túnel SSH Reverso (127.0.0.1:18022) · HTTP Proxy (:18080) · Sem containers ou bancos herdados.</p>
+            </div>
+            <span className="status-text emerald">Túnel Ativo</span>
+          </div>
+          <div style={{ padding: '0 20px 18px', fontSize: '12px', color: '#9ab0af', display: 'flex', flexWrap: 'wrap', gap: '16px' }}>
+            <span><strong>Arquitetura:</strong> aarch64 (Exynos/ARM64)</span>
+            <span><strong>Usuário SSH:</strong> u0_a719</span>
+            <span><strong>Porta SSH (Oracle Loopback):</strong> 18022</span>
+            <span><strong>Porta Web Local:</strong> 18080</span>
+          </div>
+        </section>
+      )}
+
+      {/* Robôs & Automações da VM Ativa (Exclusivo da conta Master e VMs Oracle) */}
+      {isMaster && !isS23 && (
         <VmBotsSection 
           server={server} 
           doAction={doAction} 
@@ -162,7 +184,7 @@ export function DashboardView({
       )}
 
       {/* Bancos de Dados & Histórico ATP (Apenas na VM Principal do Administrador Master) */}
-      {isMaster && !isMicro && (
+      {isMaster && !isMicro && !isS23 && (
         <>
           <div className="section-heading lower-heading">
             <div>
