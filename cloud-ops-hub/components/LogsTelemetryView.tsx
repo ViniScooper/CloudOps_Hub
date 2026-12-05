@@ -39,6 +39,7 @@ interface TelemetryLog {
 }
 
 export function LogsTelemetryView({ server, doAction }: { server?: any; doAction: (msg: string) => void }) {
+  const isS23 = server?.id === 's23fe-homelab' || server?.name?.includes('S23')
   const [logs, setLogs] = useState<TelemetryLog[]>([])
   const [metrics, setMetrics] = useState({ total: 0, errors: 0, warnings: 0, info: 0 })
   const [loading, setLoading] = useState(false)
@@ -50,6 +51,11 @@ export function LogsTelemetryView({ server, doAction }: { server?: any; doAction
   const [activeTab, setActiveTab] = useState<'telemetry' | 'docker'>('docker')
 
   const fetchLogs = async () => {
+    if (isS23) {
+      setLogs([])
+      setMetrics({ total: 0, errors: 0, warnings: 0, info: 0 })
+      return
+    }
     try {
       setLoading(true)
       const params = new URLSearchParams()

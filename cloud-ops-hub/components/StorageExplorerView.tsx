@@ -34,12 +34,14 @@ export function StorageExplorerView({
   server?: any
   doAction: (msg: string) => void 
 }) {
+  const isS23 = server?.id === 's23fe-homelab' || server?.name?.includes('S23')
   const isVirginVM = server?.name === 'cloudops-micro-02' || server?.ip === '137.131.187.54'
-  const currentBucket = isVirginVM ? 'cloudops-micro-02-storage' : bucketName
+  const isIsolatedNode = isVirginVM || isS23
+  const currentBucket = isS23 ? 's23fe-homelab-storage' : isVirginVM ? 'cloudops-micro-02-storage' : bucketName
 
   const [files, setFiles] = useState<StorageFile[]>(() => {
     if (typeof window !== 'undefined') {
-      const storageKey = isVirginVM ? 'cloudops_storage_files_micro02' : 'cloudops_storage_files'
+      const storageKey = isS23 ? 'cloudops_storage_files_s23fe' : isVirginVM ? 'cloudops_storage_files_micro02' : 'cloudops_storage_files'
       const saved = localStorage.getItem(storageKey)
       if (saved) {
         try { return JSON.parse(saved) } catch (e) {}
@@ -68,7 +70,7 @@ export function StorageExplorerView({
   const [newFileUrl, setNewFileUrl] = useState('')
 
   const fetchRealStorageFiles = async () => {
-    if (isVirginVM) {
+    if (isIsolatedNode) {
       setFiles([])
       return
     }
@@ -94,7 +96,7 @@ export function StorageExplorerView({
 
   useEffect(() => {
     fetchRealStorageFiles()
-  }, [server?.id, server?.ip, isVirginVM])
+  }, [server?.id, server?.ip, isIsolatedNode])
 
   const categories = ['Todos', 'Pratos', 'Bebidas', 'Sobremesas', 'Banners', 'Backups']
 

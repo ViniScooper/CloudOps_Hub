@@ -249,7 +249,7 @@ export function WorkspaceViewRouter() {
                 }
               />
               <Metric label="Disk NVMe" value={server.diskUsed || '0'} unit={`GB / ${server.diskTotal || '45'} GB`} change={`${String(server.disk || '0').replace('%', '')}%`} icon={HardDrive} tone="amber" progress={Number.parseInt(String(server.disk || '0').replace('%', '')) || 0} />
-              <Metric label="Status SSH" value="100" unit="% Ativo" change="Porta 22" icon={Network} tone="emerald" progress={100} />
+              <Metric label="Status SSH" value="100" unit="% Ativo" change={server.id === 's23fe-homelab' ? 'Porta 18022' : 'Porta 22'} icon={Network} tone="emerald" progress={100} />
             </div>
           )}
         </>
@@ -287,7 +287,17 @@ export function WorkspaceViewRouter() {
       )}
 
       {(active === 'VM Scraper' || active === 'Robôs & Bots da VM') && (
-        isMasterUser ? (
+        server?.id === 's23fe-homelab' ? (
+          <div className="panel" style={{ padding: '48px 24px', textAlign: 'center', borderColor: 'rgba(32, 214, 199, 0.25)', background: 'linear-gradient(145deg, #0d1518, #080c0e)' }}>
+            <div style={{ width: '56px', height: '56px', borderRadius: '50%', background: 'rgba(32, 214, 199, 0.1)', display: 'grid', placeItems: 'center', margin: '0 auto 16px', color: '#20d6c7' }}>
+              <Cpu size={28} />
+            </div>
+            <h3 style={{ margin: '0 0 8px', fontSize: '18px', color: '#edf4f2' }}>Galaxy S23 FE — Nó Edge Isolado</h3>
+            <p style={{ margin: '0 auto', fontSize: '13px', color: '#8fa4a8', maxWidth: '520px', lineHeight: 1.6 }}>
+              Nenhum robô ou scraper da Oracle VM está vinculado a este aparelho. Use a aba <b>Terminal</b> para rodar scripts ou bots próprios no Ubuntu ARM64.
+            </p>
+          </div>
+        ) : isMasterUser ? (
           <div key={`bots-wrap-${server?.id || server?.ip || 'none'}`} style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
             {server && (
               <VmBotsSection

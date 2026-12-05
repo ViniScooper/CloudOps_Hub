@@ -36,13 +36,16 @@ const DEFAULT_CONTAINERS: ContainerInfo[] = [
 ]
 
 export function LiveContainerLogs({ server, doAction }: { server?: any; doAction?: (msg: string) => void }) {
+  const isS23 = server?.id === 's23fe-homelab' || server?.name?.includes('S23')
   const isMicro = server?.id === 'oracle-micro-02' || server?.ip === '137.131.187.54' || server?.name === 'cloudops-micro-02'
-  const initialList = isMicro
-    ? [{ name: 'nginx-proxy', status: 'running' }]
-    : DEFAULT_CONTAINERS
+  const initialList = isS23
+    ? []
+    : isMicro
+      ? [{ name: 'nginx-proxy', status: 'running' }]
+      : DEFAULT_CONTAINERS
 
   const [containers, setContainers] = useState<ContainerInfo[]>(initialList)
-  const [selectedContainer, setSelectedContainer] = useState<string>(isMicro ? 'nginx-proxy' : 'financeiro_backend')
+  const [selectedContainer, setSelectedContainer] = useState<string>(isS23 ? '' : isMicro ? 'nginx-proxy' : 'financeiro_backend')
   const [tailLines, setTailLines] = useState<number>(100)
   const [rawLogs, setRawLogs] = useState<string>('')
   const [loading, setLoading] = useState<boolean>(false)
@@ -54,6 +57,11 @@ export function LiveContainerLogs({ server, doAction }: { server?: any; doAction
 
   // Buscar lista de containers da VM selecionada
   const fetchContainers = async () => {
+    if (isS23) {
+      setContainers([])
+      setSelectedContainer('')
+      return
+    }
     try {
       const ipParam = server?.ip ? `?ip=${encodeURIComponent(server.ip)}` : ''
       const res = await fetch(getApiUrl(`/api/docker/containers${ipParam}`))
@@ -249,6 +257,27 @@ export function LiveContainerLogs({ server, doAction }: { server?: any; doAction
           {String(idx + 1).padStart(3, ' ')}
         </span>
         {line}
+      </div>
+    )
+  }
+
+  if (isS23) {
+    return (
+      <div style={{
+        padding: '36px 24px',
+        textAlign: 'center',
+        background: 'rgba(19, 28, 31, 0.5)',
+        border: '1px dashed rgba(32, 214, 199, 0.25)',
+        borderRadius: '10px',
+        color: '#9ab0af'
+      }}>
+        <Layers size={28} style={{ color: '#20d6c7', margin: '0 auto 10px' }} />
+        <h3 style={{ margin: '0 0 6px', fontSize: '15px', color: '#edf4f2' }}>
+          Nenhum container Docker no Galaxy S23 FE
+        </h3>
+        <p style={{ margin: 0, fontSize: '12px', maxWidth: '520px', marginInline: 'auto', lineHeight: 1.5 }}>
+          Este nó Edge roda Ubuntu 26.04 ARM64 via <code>proot-distro</code> no Termux (sem Docker Engine). Use a aba <b>Terminal</b> para inspecionar processos locais.
+        </p>
       </div>
     )
   }

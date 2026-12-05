@@ -34,15 +34,23 @@ export function TerminalView({
     terminalEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [terminalHistory])
 
+  const isS23 = server?.id === 's23fe-homelab' || server?.name?.includes('S23')
+
   useEffect(() => {
     if (!server) return
     const now = new Date().toTimeString().split(' ')[0]
     setTerminalHistory([
       { time: now, type: 'info', text: `CloudOps Hub Zero Trust SSH Session connected to ${server.name} (${server.ip})` },
-      { time: now, type: 'info', text: `Sessão SSH Zero Trust autenticada e ativa na porta 22 para ubuntu@${server.ip}.` },
-      { time: now, type: 'info', text: 'Sessão pronta. Experimente: uptime, free -m, df -h, docker ps' },
+      { time: now, type: 'info', text: isS23
+        ? `Sessão SSH Zero Trust ativa via Túnel Reverso (127.0.0.1:18022 · Termux/Ubuntu ARM64).`
+        : `Sessão SSH Zero Trust autenticada e ativa na porta 22 para ubuntu@${server.ip}.`
+      },
+      { time: now, type: 'info', text: isS23
+        ? 'Sessão pronta. Experimente: uname -a, free -m, df -h, proot-distro list'
+        : 'Sessão pronta. Experimente: uptime, free -m, df -h, docker ps'
+      },
     ])
-  }, [server?.id, server?.ip])
+  }, [server?.id, server?.ip, isS23])
 
   if (!server && isFullTab) {
     return (
@@ -87,7 +95,9 @@ export function TerminalView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ip: server.ip,
-          user: 'ubuntu',
+          port: isS23 ? 18022 : 22,
+          user: isS23 ? 'u0_a719' : 'ubuntu',
+          serverId: server.id,
           command: cmd,
           privateKey: getPrivateKey()
         })

@@ -128,7 +128,8 @@ const DEFAULT_BYTEDATA_DOMAINS: DomainItem[] = [
 ]
 
 export function CloudflareTunnelView({ server, doAction }: CloudflareTunnelViewProps) {
-  const isVirginVM = server?.name === 'cloudops-micro-02' || server?.ip === '137.131.187.54'
+  const isS23 = server?.id === 's23fe-homelab' || server?.name?.includes('S23')
+  const isVirginVM = isS23 || server?.name === 'cloudops-micro-02' || server?.ip === '137.131.187.54'
   const [selectedTunnelId, setSelectedTunnelId] = useState<string>('cloudops_hub')
   const currentTunnel = KNOWN_TUNNELS.find(t => t.id === selectedTunnelId) || KNOWN_TUNNELS[0]
 

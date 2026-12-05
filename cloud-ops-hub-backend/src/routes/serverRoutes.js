@@ -303,8 +303,9 @@ async function serverRoutes(fastify, options) {
       }
     }
   }, async (request, reply) => {
-    const { ip, port = 22, user = 'ubuntu', privateKey, command } = request.body || {};
+    const { ip, port = 22, user = 'ubuntu', privateKey, command, serverId } = request.body || {};
     const clientIp = extractClientIp(request);
+    const isS23Target = Number(port) === 18022 || serverId === 's23fe-homelab' || user === 'u0_a719' || user === 'u0_a720';
 
     if (!ip || !command) {
       return reply.status(400).send({ error: 'IP e comando sao obrigatorios.' });
@@ -337,7 +338,11 @@ async function serverRoutes(fastify, options) {
       details: command.slice(0, 100)
     });
 
-    const defaultKey = privateKey || process.env.VM_SSH_KEY || '';
+    const fs = require('fs');
+    const s23KeyPath = '/home/ubuntu/.ssh/id_ed25519_s23fe';
+    const defaultKey = isS23Target && fs.existsSync(s23KeyPath)
+      ? fs.readFileSync(s23KeyPath, 'utf8')
+      : (privateKey || process.env.VM_SSH_KEY || '');
 
     if (!defaultKey) {
       return reply.status(503).send({
@@ -346,10 +351,14 @@ async function serverRoutes(fastify, options) {
       });
     }
 
-    if (process.platform === 'linux' && (!ip || ip === '127.0.0.1' || ip === 'localhost' || ip === '137.131.185.243' || ip === '137.131.187.54')) {
+    if (!isS23Target && process.platform === 'linux' && (!ip || ip === '127.0.0.1' || ip === 'localhost' || ip === '137.131.185.243' || ip === '137.131.187.54')) {
       const res = await deployService.runRemoteSsh(command, ip);
       return { success: true, command, output: res.stdout || res.stderr };
     }
+
+    const targetHost = isS23Target ? '127.0.0.1' : ip;
+    const targetPort = isS23Target ? 18022 : Number(port);
+    const targetUser = isS23Target ? 'u0_a719' : user;
 
     return new Promise((resolve) => {
       const conn = new Client();
@@ -371,9 +380,9 @@ async function serverRoutes(fastify, options) {
       }).on('error', (err) => {
         resolve(reply.status(500).send({ error: 'Erro ao executar comando SSH: ' + err.message }));
       }).connect({
-        host: ip,
-        port: Number(port),
-        username: user,
+        host: targetHost,
+        port: targetPort,
+        username: targetUser,
         privateKey: defaultKey.trim()
       });
     });

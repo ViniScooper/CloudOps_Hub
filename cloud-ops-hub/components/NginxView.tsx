@@ -50,8 +50,9 @@ export function NginxView({
     )
   }
 
+  const isS23 = server.id === 's23fe-homelab' || server.name?.includes('S23')
   const isMicro = server.ip === '137.131.187.54' || server.id === 'oracle-micro-02' || server.name?.includes('micro')
-  const nginxContainerName = isMicro ? 'nginx-proxy' : 'nginx-manager-nginx-1'
+  const nginxContainerName = isS23 ? 'Proxy Local (:8080 -> :18080)' : isMicro ? 'nginx-proxy' : 'nginx-manager-nginx-1'
 
   return (
     <>

@@ -120,7 +120,8 @@ const WORKER_PROJECTS: ProjectConfig[] = [
 
 export function EnvManagerView({ server, currentUser, doAction, onConnect }: EnvManagerViewProps) {
   const isMaster = (currentUser?.email || '').trim().toLowerCase() === 'vviniciuslourenco@gmail.com'
-  const isWorker = server?.id === 'oracle-micro-02' || server?.ip === '137.131.187.54' || server?.name === 'cloudops-micro-02'
+  const isS23 = server?.id === 's23fe-homelab' || server?.name?.includes('S23')
+  const isWorker = isS23 || server?.id === 'oracle-micro-02' || server?.ip === '137.131.187.54' || server?.name === 'cloudops-micro-02'
   
   const guestProjects: ProjectConfig[] = [
     {
