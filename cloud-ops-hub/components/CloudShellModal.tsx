@@ -3,6 +3,8 @@
 import { useState } from 'react'
 import { Zap, Copy, Check, X } from 'lucide-react'
 import { getApiUrl } from '../lib/api'
+import { getExecTarget, getSshKeyStorageKey, isOracleProdNode, isS23Node } from '../lib/nodeCapabilities'
+import { useWorkspace } from '../context/WorkspaceContext'
 import { Server as ServerType, BucketItem } from '../types'
 
 interface CloudShellModalProps {
@@ -24,12 +26,14 @@ export function CloudShellModal({
   setBuckets,
   doAction
 }: CloudShellModalProps) {
+  const { currentUser, isAdminUser } = useWorkspace()
   const [rawCloudShellText, setRawCloudShellText] = useState('')
   const [copiedCode, setCopiedCode] = useState(false)
   const [isSettingUpTerraform, setIsSettingUpTerraform] = useState(false)
   const [showManualCloudShell, setShowManualCloudShell] = useState(false)
 
   if (!isOpen) return null
+  const isS23 = isS23Node(server)
 
   const cloudShellCommand = `mkdir -p ~/.oci
 openssl genrsa -out ~/.oci/cloudops_key.pem 2048 2>/dev/null
@@ -61,6 +65,10 @@ echo "============================================================"`
   const handleSetupTerraformOnVm = async () => {
     if (!server) {
       alert('Nenhum servidor conectado.')
+      return
+    }
+    if (isS23Node(server)) {
+      doAction('Auto-setup Terraform OCI x86_64 não é suportado no nó Edge S23 FE ARM64.')
       return
     }
     setIsSettingUpTerraform(true)
@@ -118,23 +126,24 @@ output "namespace" {
 EOTF
 fi
 `
-      const privateKey = (typeof window !== 'undefined' && localStorage.getItem('cloudops_ssh_key')) || ''
+      const sshKeyStorage = getSshKeyStorageKey(currentUser, isAdminUser)
+      const privateKey = (typeof window !== 'undefined' && localStorage.getItem(sshKeyStorage)) || ''
+      const target = getExecTarget(server)
       const res = await fetch(getApiUrl('/api/servers/exec'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ip: server.ip,
-          user: 'ubuntu',
+          ...target,
           command: setupScript,
           privateKey
         })
       })
-      const data = await res.json()
-      if (data.output) {
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.success !== false && !data.error) {
         doAction(`🚀 Terraform e OCI Vault configurados com sucesso na VM ${server.name}!`)
         onClose()
       } else {
-        doAction(`Erro no auto-setup: ${data.error}`)
+        doAction(`Erro no auto-setup: ${data.error || data.output || `HTTP ${res.status}`}`)
       }
     } catch (e: any) {
       doAction(`Falha no auto-setup do Terraform: ${e.message}`)
@@ -170,28 +179,34 @@ fi
               <div className="parsed-item"><span>Nó Alvo</span><strong>{server?.name} ({server?.ip})</strong></div>
             </div>
 
-            <button
-              className="primary-button"
-              disabled={isSettingUpTerraform}
-              onClick={handleSetupTerraformOnVm}
-              style={{
-                width: '100%',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px',
-                padding: '11px',
-                fontSize: '12px',
-                fontWeight: 700,
-                background: 'linear-gradient(135deg, #20d6c7 0%, #0284c7 100%)',
-                color: '#03080a',
-                boxShadow: '0 0 20px rgba(32, 214, 199, 0.35)',
-                cursor: isSettingUpTerraform ? 'wait' : 'pointer'
-              }}
-            >
-              <Zap size={14} className={isSettingUpTerraform ? 'spinning' : ''} />
-              {isSettingUpTerraform ? 'Instalando Terraform & Injetando Chaves via SSH...' : `🚀 Instalar Terraform & Sincronizar Chaves na VM ${server?.name || ''}`}
-            </button>
+            {isS23 ? (
+              <div style={{ padding: '12px', borderRadius: '8px', background: 'rgba(245, 158, 11, 0.08)', border: '1px solid rgba(245, 158, 11, 0.25)', color: '#fbbf24', fontSize: '11.5px', lineHeight: 1.5 }}>
+                Nó Edge S23 FE (ARM64 Termux) ativo. A instalação automática do Terraform OCI x86_64 está bloqueada neste nó — selecione uma VM Oracle para provisionar.
+              </div>
+            ) : (
+              <button
+                className="primary-button"
+                disabled={isSettingUpTerraform}
+                onClick={handleSetupTerraformOnVm}
+                style={{
+                  width: '100%',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px',
+                  padding: '11px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  background: 'linear-gradient(135deg, #20d6c7 0%, #0284c7 100%)',
+                  color: '#03080a',
+                  boxShadow: '0 0 20px rgba(32, 214, 199, 0.35)',
+                  cursor: isSettingUpTerraform ? 'wait' : 'pointer'
+                }}
+              >
+                <Zap size={14} className={isSettingUpTerraform ? 'spinning' : ''} />
+                {isSettingUpTerraform ? 'Instalando Terraform & Injetando Chaves via SSH...' : `🚀 Instalar Terraform & Sincronizar Chaves na VM ${server?.name || ''}`}
+              </button>
+            )}
           </div>
         )}
 
@@ -248,12 +263,14 @@ fi
                     localStorage.setItem('cloudops_oci', JSON.stringify(creds))
                   }
                   
-                  const newBuckets: BucketItem[] = [
-                    { name: 'boteco-sivirino-fotos', visibility: 'Public (ObjectRead)', tier: 'Standard Always Free', region: creds.region, count: '142 objetos', size: '1.4 GB', url: `https://objectstorage.${creds.region}.oraclecloud.com/n/gr88wz9mdro0/b/boteco-sivirino-fotos/o/` }
-                  ]
-                  setBuckets(newBuckets)
-                  if (typeof window !== 'undefined') {
-                    localStorage.setItem('cloudops_buckets', JSON.stringify(newBuckets))
+                  if (isOracleProdNode(server)) {
+                    const newBuckets: BucketItem[] = [
+                      { name: 'boteco-sivirino-fotos', visibility: 'Public (ObjectRead)', tier: 'Standard Always Free', region: creds.region, count: '142 objetos', size: '1.4 GB', url: `https://objectstorage.${creds.region}.oraclecloud.com/n/gr88wz9mdro0/b/boteco-sivirino-fotos/o/` }
+                    ]
+                    setBuckets(newBuckets)
+                    if (typeof window !== 'undefined') {
+                      localStorage.setItem('cloudops_buckets', JSON.stringify(newBuckets))
+                    }
                   }
 
                   onClose()

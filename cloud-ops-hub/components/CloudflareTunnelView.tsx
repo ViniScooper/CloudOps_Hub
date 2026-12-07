@@ -7,6 +7,12 @@ import {
   Lock, ArrowRight, X, Radio
 } from 'lucide-react'
 import { getApiUrl } from '../lib/api'
+import {
+  getCloudflareDomainsStorageKey,
+  isMicroNode,
+  isS23Node,
+  nodeHasCapability,
+} from '../lib/nodeCapabilities'
 
 interface DomainItem {
   id: string
@@ -127,9 +133,22 @@ const DEFAULT_BYTEDATA_DOMAINS: DomainItem[] = [
   }
 ]
 
+function safeParseDomains(raw: string | null): DomainItem[] {
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
 export function CloudflareTunnelView({ server, doAction }: CloudflareTunnelViewProps) {
-  const isS23 = server?.id === 's23fe-homelab' || server?.name?.includes('S23')
-  const isVirginVM = isS23 || server?.name === 'cloudops-micro-02' || server?.ip === '137.131.187.54'
+  const isS23 = isS23Node(server)
+  const isMicro = isMicroNode(server)
+  const canUseCloudflare = nodeHasCapability(server, 'cloudflare')
+  const isVirginVM = isS23 || isMicro || !canUseCloudflare
+  const storeKey = getCloudflareDomainsStorageKey(server)
   const [selectedTunnelId, setSelectedTunnelId] = useState<string>('cloudops_hub')
   const currentTunnel = KNOWN_TUNNELS.find(t => t.id === selectedTunnelId) || KNOWN_TUNNELS[0]
 
@@ -144,18 +163,13 @@ export function CloudflareTunnelView({ server, doAction }: CloudflareTunnelViewP
   const [domains, setDomains] = useState<DomainItem[]>(() => {
     if (isVirginVM) {
       if (typeof window !== 'undefined') {
-        const saved = localStorage.getItem('cloudops_domains_micro02')
-        if (saved) {
-          try { return JSON.parse(saved) } catch (e) {}
-        }
+        return safeParseDomains(localStorage.getItem(storeKey))
       }
       return []
     }
     if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('cloudops_domains_bytedata')
-      if (saved) {
-        try { return JSON.parse(saved) } catch (e) {}
-      }
+      const saved = safeParseDomains(localStorage.getItem(storeKey))
+      if (saved.length > 0) return saved
     }
     return DEFAULT_BYTEDATA_DOMAINS
   })
@@ -192,8 +206,7 @@ export function CloudflareTunnelView({ server, doAction }: CloudflareTunnelViewP
         lastChecked: new Date().toISOString()
       })
       if (typeof window !== 'undefined') {
-        const saved = localStorage.getItem('cloudops_domains_micro02')
-        setDomains(saved ? JSON.parse(saved) : [])
+        setDomains(safeParseDomains(localStorage.getItem(storeKey)))
       } else {
         setDomains([])
       }
@@ -207,7 +220,7 @@ export function CloudflareTunnelView({ server, doAction }: CloudflareTunnelViewP
     try {
       const res = await fetchBackend('/api/cloudflare/status')
       if (res.ok) {
-        const data = await res.json()
+        const data = await res.json().catch(() => ({}))
         setTunnelStatus({
           isRunning: data.isRunning !== undefined ? data.isRunning : true,
           status: data.status || 'Active',
@@ -218,7 +231,7 @@ export function CloudflareTunnelView({ server, doAction }: CloudflareTunnelViewP
         if (data.domains && Array.isArray(data.domains) && data.domains.length > 0) {
           setDomains(data.domains)
           if (typeof window !== 'undefined') {
-            localStorage.setItem('cloudops_domains_bytedata', JSON.stringify(data.domains))
+            localStorage.setItem(storeKey, JSON.stringify(data.domains))
           }
         }
         if (data.watchdogHistory) setWatchdogHistory(data.watchdogHistory)
@@ -234,18 +247,22 @@ export function CloudflareTunnelView({ server, doAction }: CloudflareTunnelViewP
     loadStatus()
     const interval = setInterval(loadStatus, 30000)
     return () => clearInterval(interval)
-  }, [server?.name, server?.ip])
+  }, [server?.id, server?.name, server?.ip, isVirginVM])
 
   // 1. REGENERAR TÚNEL / NOVA URL (1 CLIQUE)
   const handleRegenerateTunnel = async () => {
+    if (!canUseCloudflare || isVirginVM) {
+      doAction('Regeneração de túnel Cloudflare disponível apenas no nó Oracle Prod.')
+      return
+    }
     setIsRegenerating(true)
     doAction('Regenerando túnel Cloudflare na VM...')
 
     try {
       const res = await fetchBackend('/api/cloudflare/regenerate', { method: 'POST' })
-      const data = await res.json()
+      const data = await res.json().catch(() => ({}))
 
-      if (data.success) {
+      if (res.ok && data.success) {
         setTunnelStatus((prev: any) => ({
           ...prev,
           status: 'Active',
@@ -255,7 +272,7 @@ export function CloudflareTunnelView({ server, doAction }: CloudflareTunnelViewP
         doAction(`Túnel regenerado com sucesso! Novo link: ${data.url}`)
         loadStatus()
       } else {
-        doAction(`Aviso: ${data.error || 'Falha ao regenerar túnel'}`)
+        doAction(`Aviso: ${data.error || `Erro HTTP ${res.status} ao regenerar túnel`}`)
       }
     } catch (err: any) {
       doAction(`Erro ao regenerar túnel: ${err.message}`)
@@ -267,49 +284,66 @@ export function CloudflareTunnelView({ server, doAction }: CloudflareTunnelViewP
   // 2. MAPEAR OU SUBSTITUIR DOMÍNIO
   const handleSaveDomain = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!domainInput.trim()) return
+    if (!canUseCloudflare) {
+      doAction('Mapeamento de domínios Cloudflare não disponível neste nó.')
+      return
+    }
+    const cleanDomain = domainInput.trim().toLowerCase()
+    if (!cleanDomain) return
+
+    const parsedPort = Number(portInput)
+    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+      doAction('Porta inválida: informe um número inteiro entre 1 e 65535.')
+      return
+    }
 
     setIsSavingDomain(true)
-    const cleanDomain = domainInput.trim().toLowerCase()
-    const newDomain: DomainItem = {
-      id: editingDomainId || `dom-${Date.now()}`,
-      domain: cleanDomain,
-      target: typeInput.includes('Vercel') ? 'Vercel Edge Functions' : `VM Oracle :${portInput}`,
-      port: String(portInput),
-      type: typeInput,
-      status: 'Ativo & Conectado',
-      ssl: "Let's Encrypt / Cloudflare Full SSL",
-      updatedAt: 'Agora mesmo'
-    }
-
-    const updated = editingDomainId 
-      ? domains.map(d => d.id === editingDomainId ? newDomain : d)
-      : [...domains, newDomain]
-
-    setDomains(updated)
-    const storeKey = isVirginVM ? 'cloudops_domains_micro02' : 'cloudops_domains_bytedata'
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(storeKey, JSON.stringify(updated))
-    }
-
-    doAction(`Domínio ${cleanDomain} mapeado com sucesso para a porta :${portInput}! 🚀`)
-    setModalOpen(false)
-    setDomainInput('')
-    setEditingDomainId(null)
-
     try {
-      await fetchBackend('/api/cloudflare/map-domain', {
+      const res = await fetchBackend('/api/cloudflare/map-domain', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           domain: cleanDomain,
-          port: portInput,
+          targetPort: parsedPort,
+          port: parsedPort,
           type: typeInput,
           ssl: "Let's Encrypt / Cloudflare Full SSL"
         })
       })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || data.success === false) {
+        doAction(`Erro ao mapear domínio: ${data.error || `HTTP ${res.status}`}`)
+        return
+      }
+
+      const newDomain: DomainItem = {
+        id: editingDomainId || `dom-${Date.now()}`,
+        domain: cleanDomain,
+        target: typeInput.includes('Vercel') ? 'Vercel Edge Functions' : `VM Oracle :${parsedPort}`,
+        port: String(parsedPort),
+        type: typeInput,
+        status: 'Ativo & Conectado',
+        ssl: "Let's Encrypt / Cloudflare Full SSL",
+        updatedAt: 'Agora mesmo'
+      }
+
+      const updated = Array.isArray(data.domains)
+        ? data.domains
+        : editingDomainId
+          ? domains.map(d => d.id === editingDomainId ? newDomain : d)
+          : [...domains, newDomain]
+
+      setDomains(updated)
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(storeKey, JSON.stringify(updated))
+      }
+
+      doAction(`Domínio ${cleanDomain} mapeado com sucesso para a porta :${parsedPort}! 🚀`)
+      setModalOpen(false)
+      setDomainInput('')
+      setEditingDomainId(null)
     } catch (err: any) {
-      console.warn('Salvo localmente e sincronizando:', err.message)
+      doAction(`Erro ao mapear domínio: ${err.message}`)
     } finally {
       setIsSavingDomain(false)
     }
@@ -332,23 +366,32 @@ export function CloudflareTunnelView({ server, doAction }: CloudflareTunnelViewP
 
   // Remover Domínio
   const handleDeleteDomain = async (id: string, domainName: string) => {
-    if (!confirm(`Deseja remover o mapeamento do domínio "${domainName}"?`)) return
-    const updated = domains.filter(d => d.id !== id)
-    setDomains(updated)
-    const storeKey = isVirginVM ? 'cloudops_domains_micro02' : 'cloudops_domains_bytedata'
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(storeKey, JSON.stringify(updated))
+    if (!canUseCloudflare) {
+      doAction('Remoção de domínios Cloudflare não disponível neste nó.')
+      return
     }
-    doAction(`Domínio ${domainName} removido com sucesso.`)
+    if (!confirm(`Deseja remover o mapeamento do domínio "${domainName}"?`)) return
 
     try {
-      await fetchBackend('/api/cloudflare/delete-domain', {
+      const res = await fetchBackend('/api/cloudflare/delete-domain', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ domainId: id })
+        body: JSON.stringify({ domain: domainName, domainId: id })
       })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || data.success === false) {
+        doAction(`Erro ao remover domínio: ${data.error || `HTTP ${res.status}`}`)
+        return
+      }
+
+      const updated = domains.filter(d => d.id !== id)
+      setDomains(updated)
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(storeKey, JSON.stringify(updated))
+      }
+      doAction(`Domínio ${domainName} removido com sucesso.`)
     } catch (err: any) {
-      console.warn('Removido localmente:', err.message)
+      doAction(`Erro ao remover domínio: ${err.message}`)
     }
   }
 
@@ -363,6 +406,42 @@ export function CloudflareTunnelView({ server, doAction }: CloudflareTunnelViewP
     }
   }
 
+  if (isS23) {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+        <div className="section-heading" style={{ margin: '0 0 4px' }}>
+          <div>
+            <h2>Túneis Reversos — Nó Edge Isolado</h2>
+            <p>Dispositivo: {server?.name || 'Galaxy S23 FE (Ubuntu)'} ({server?.ip || '127.0.0.1'})</p>
+          </div>
+        </div>
+        <div className="panel" style={{ padding: '32px 24px', borderColor: 'rgba(16, 185, 129, 0.3)', background: 'linear-gradient(145deg, #0d1815, #080c0e)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '12px' }}>
+            <Shield size={24} style={{ color: '#10b981' }} />
+            <div>
+              <h3 style={{ margin: 0, fontSize: '16px', color: '#f0fdfa' }}>Túnel SSH Reverso Isolado (Termux proot-distro)</h3>
+              <small style={{ color: '#8fa4a8' }}>O nó Edge s23fe-homelab não executa Docker, Nginx nem Cloudflare boteco_tunnel.</small>
+            </div>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px', marginTop: '14px' }}>
+            <div style={{ background: '#070c0e', padding: '10px 14px', borderRadius: '8px', border: '1px solid #142226' }}>
+              <span style={{ fontSize: '9.5px', color: '#68868a', textTransform: 'uppercase', display: 'block' }}>Porta SSH Reversa</span>
+              <strong style={{ fontSize: '12px', color: '#10b981', fontFamily: 'monospace' }}>127.0.0.1:18022 (u0_a719)</strong>
+            </div>
+            <div style={{ background: '#070c0e', padding: '10px 14px', borderRadius: '8px', border: '1px solid #142226' }}>
+              <span style={{ fontSize: '9.5px', color: '#68868a', textTransform: 'uppercase', display: 'block' }}>Porta HTTP Túnel</span>
+              <strong style={{ fontSize: '12px', color: '#20d6c7', fontFamily: 'monospace' }}>127.0.0.1:18080</strong>
+            </div>
+            <div style={{ background: '#070c0e', padding: '10px 14px', borderRadius: '8px', border: '1px solid #142226' }}>
+              <span style={{ fontSize: '9.5px', color: '#68868a', textTransform: 'uppercase', display: 'block' }}>Isolamento Oracle Prod</span>
+              <strong style={{ fontSize: '12px', color: '#a3e635' }}>Protegido (Sem acesso a boteco_tunnel)</strong>
+            </div>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
       
@@ -372,34 +451,38 @@ export function CloudflareTunnelView({ server, doAction }: CloudflareTunnelViewP
           <h2>Cloudflare Secure & Zero Trust Tunnels</h2>
           <p>Rotas seguras de borda conectando domínios públicos e túneis Anycast à VM Oracle.</p>
         </div>
-        <div style={{ display: 'flex', gap: '10px' }}>
-          <button
-            className="primary-button"
-            onClick={handleRegenerateTunnel}
-            disabled={isRegenerating}
-            style={{
-              background: 'linear-gradient(135deg, #20d6c7 0%, #0284c7 100%)',
-              color: '#041014',
-              fontWeight: 700,
-              boxShadow: '0 0 20px rgba(32, 214, 199, 0.35)'
-            }}
-          >
-            <RefreshCw size={14} className={isRegenerating ? 'spinning' : ''} />
-            {isRegenerating ? 'Regenerando Túnel...' : '⚡ Regenerar Link Cloudflare'}
-          </button>
+        {canUseCloudflare && (
+          <div style={{ display: 'flex', gap: '10px' }}>
+            {!isVirginVM && (
+              <button
+                className="primary-button"
+                onClick={handleRegenerateTunnel}
+                disabled={isRegenerating}
+                style={{
+                  background: 'linear-gradient(135deg, #20d6c7 0%, #0284c7 100%)',
+                  color: '#041014',
+                  fontWeight: 700,
+                  boxShadow: '0 0 20px rgba(32, 214, 199, 0.35)'
+                }}
+              >
+                <RefreshCw size={14} className={isRegenerating ? 'spinning' : ''} />
+                {isRegenerating ? 'Regenerando Túnel...' : '⚡ Regenerar Link Cloudflare'}
+              </button>
+            )}
 
-          <button
-            className="refresh-button"
-            onClick={() => {
-              setEditingDomainId(null)
-              setDomainInput('')
-              setPortInput('3002')
-              setModalOpen(true)
-            }}
-          >
-            <Plus size={14} /> Mapear Novo Domínio
-          </button>
-        </div>
+            <button
+              className="refresh-button"
+              onClick={() => {
+                setEditingDomainId(null)
+                setDomainInput('')
+                setPortInput('3002')
+                setModalOpen(true)
+              }}
+            >
+              <Plus size={14} /> Mapear Novo Domínio
+            </button>
+          </div>
+        )}
       </div>
 
       {/* 2. CARD EM DESTAQUE: TÚNEL ATIVO & LINK REGENERÁVEL */}

@@ -8,6 +8,7 @@ import {
   Layers, ArrowUpDown, Filter
 } from 'lucide-react'
 import { getApiUrl } from '../lib/api'
+import { getStorageFilesKey, isMicroNode, isS23Node, nodeHasCapability } from '../lib/nodeCapabilities'
 
 interface StorageFile {
   id: string
@@ -34,14 +35,14 @@ export function StorageExplorerView({
   server?: any
   doAction: (msg: string) => void 
 }) {
-  const isS23 = server?.id === 's23fe-homelab' || server?.name?.includes('S23')
-  const isVirginVM = server?.name === 'cloudops-micro-02' || server?.ip === '137.131.187.54'
-  const isIsolatedNode = isVirginVM || isS23
+  const isS23 = isS23Node(server)
+  const isVirginVM = isMicroNode(server)
+  const isIsolatedNode = isVirginVM || isS23 || !nodeHasCapability(server, 'storage')
   const currentBucket = isS23 ? 's23fe-homelab-storage' : isVirginVM ? 'cloudops-micro-02-storage' : bucketName
+  const storageKey = getStorageFilesKey(server)
 
   const [files, setFiles] = useState<StorageFile[]>(() => {
     if (typeof window !== 'undefined') {
-      const storageKey = isS23 ? 'cloudops_storage_files_s23fe' : isVirginVM ? 'cloudops_storage_files_micro02' : 'cloudops_storage_files'
       const saved = localStorage.getItem(storageKey)
       if (saved) {
         try { return JSON.parse(saved) } catch (e) {}
@@ -71,6 +72,12 @@ export function StorageExplorerView({
 
   const fetchRealStorageFiles = async () => {
     if (isIsolatedNode) {
+      if (typeof window !== 'undefined') {
+        const saved = localStorage.getItem(storageKey)
+        if (saved) {
+          try { setFiles(JSON.parse(saved)); return } catch {}
+        }
+      }
       setFiles([])
       return
     }
@@ -78,11 +85,11 @@ export function StorageExplorerView({
     try {
       const res = await fetch(getApiUrl('/api/storage/objects'))
       if (res.ok) {
-        const data = await res.json()
+        const data = await res.json().catch(() => ({}))
         if (data.success && Array.isArray(data.files)) {
           setFiles(data.files)
           if (typeof window !== 'undefined') {
-            localStorage.setItem('cloudops_storage_files', JSON.stringify(data.files))
+            localStorage.setItem(storageKey, JSON.stringify(data.files))
           }
           doAction(`Arquivos reais do bucket ${currentBucket} carregados! (${data.files.length} objetos)`)
         }
@@ -165,8 +172,8 @@ export function StorageExplorerView({
   }
 
   const quotaTotalBytes = 20 * 1024 * 1024 * 1024 // 20 GB Always Free
-  const usagePercentage = isVirginVM ? 0 : Math.min(100, Math.max(0.01, (totalBytes / quotaTotalBytes) * 100))
-  const freeGB = isVirginVM ? '20.0' : Math.max(0, (quotaTotalBytes - totalBytes) / (1024 * 1024 * 1024)).toFixed(1)
+  const usagePercentage = isIsolatedNode ? 0 : Math.min(100, Math.max(0.01, (totalBytes / quotaTotalBytes) * 100))
+  const freeGB = isIsolatedNode ? '20.0' : Math.max(0, (quotaTotalBytes - totalBytes) / (1024 * 1024 * 1024)).toFixed(1)
 
   const copyUrl = (file: StorageFile) => {
     navigator.clipboard.writeText(file.url)
@@ -192,7 +199,7 @@ export function StorageExplorerView({
       bytes: 46080,
       uploadedAt: 'Agora mesmo',
       dimensions: '800 x Auto (WebP)',
-      url: `https://objectstorage.sa-saopaulo-1.oraclecloud.com/n/gr88wz9mdro0/b/${bucketName}/o/${sanitizedName}`,
+      url: `https://objectstorage.sa-saopaulo-1.oraclecloud.com/n/gr88wz9mdro0/b/${currentBucket}/o/${sanitizedName}`,
       previewUrl: fallbackImage,
       type: newFileCategory === 'Backups' ? 'archive' : 'image'
     }
@@ -200,7 +207,7 @@ export function StorageExplorerView({
     const updated = [newObj, ...files]
     setFiles(updated)
     if (typeof window !== 'undefined') {
-      localStorage.setItem('cloudops_storage_files', JSON.stringify(updated))
+      localStorage.setItem(storageKey, JSON.stringify(updated))
     }
 
     setUploadModalOpen(false)
@@ -214,10 +221,24 @@ export function StorageExplorerView({
       const updated = files.filter(f => f.id !== id)
       setFiles(updated)
       if (typeof window !== 'undefined') {
-        localStorage.setItem('cloudops_storage_files', JSON.stringify(updated))
+        localStorage.setItem(storageKey, JSON.stringify(updated))
       }
       doAction(`Arquivo "${name}" removido do painel.`)
     }
+  }
+
+  if (isS23) {
+    return (
+      <div className="panel" style={{ padding: '48px 24px', textAlign: 'center', borderColor: 'rgba(16, 185, 129, 0.25)', background: 'linear-gradient(145deg, #0d1815, #080c0e)' }}>
+        <div style={{ width: '56px', height: '56px', borderRadius: '50%', background: 'rgba(16, 185, 129, 0.1)', display: 'grid', placeItems: 'center', margin: '0 auto 16px', color: '#10b981' }}>
+          <HardDrive size={28} />
+        </div>
+        <h3 style={{ margin: '0 0 8px', fontSize: '18px', color: '#edf4f2' }}>Galaxy S23 FE — Nó Edge Isolado (Sem OCI Object Storage)</h3>
+        <p style={{ margin: '0 auto', fontSize: '13px', color: '#8fa4a8', maxWidth: '520px', lineHeight: 1.6 }}>
+          Este aparelho não está vinculado aos buckets OCI da Oracle Prod (<code>boteco-sivirino-fotos</code>, <code>furdunco-fotos</code>). Para gerenciar arquivos locais do Android/Ubuntu, utilize a aba <b>Terminal</b>.
+        </p>
+      </div>
+    )
   }
 
   return (
@@ -236,8 +257,8 @@ export function StorageExplorerView({
             Bucket: {currentBucket}
           </h2>
           <p>
-            {isVirginVM 
-              ? `Repositório isolado para o nó ${server?.name || 'cloudops-micro-02'}.` 
+            {isIsolatedNode
+              ? `Repositório isolado para o nó ${server?.name || 'cloudops-micro-02'}.`
               : 'Repositório de mídia pública para o Cardápio Digital (Vercel) e armazenamento seguro de backups MySQL.'}
           </p>
         </div>
@@ -286,13 +307,13 @@ export function StorageExplorerView({
         <div style={{ background: '#0e1518', border: '1px solid #1a272a', borderRadius: '8px', padding: '14px' }}>
           <span style={{ fontSize: '10px', color: '#6f8387', textTransform: 'uppercase', fontWeight: 600 }}>Cota Always Free</span>
           <div style={{ fontSize: '18px', fontWeight: 700, color: '#d9e2e1', margin: '4px 0' }}>
-            {isVirginVM ? '0.0 MB' : formatStorageSize(totalBytes)} <span style={{ fontSize: '12px', color: '#6f8387', fontWeight: 400 }}>/ 20 GB</span>
+            {isIsolatedNode ? '0.0 MB' : formatStorageSize(totalBytes)} <span style={{ fontSize: '12px', color: '#6f8387', fontWeight: 400 }}>/ 20 GB</span>
           </div>
           <div style={{ height: '6px', background: '#182427', borderRadius: '3px', overflow: 'hidden', marginTop: '8px' }}>
-            <div style={{ width: isVirginVM ? '0%' : `${Math.max(0.5, Math.min(100, usagePercentage))}%`, height: '100%', background: '#20d6c7', borderRadius: '3px' }} />
+            <div style={{ width: isIsolatedNode ? '0%' : `${Math.max(0.5, Math.min(100, usagePercentage))}%`, height: '100%', background: '#20d6c7', borderRadius: '3px' }} />
           </div>
           <small style={{ fontSize: '10px', color: '#20d6c7', marginTop: '6px', display: 'block' }}>
-            {isVirginVM ? '0% utilizado · 20.0 GB livres' : `${usagePercentage < 0.1 ? '< 0.1%' : usagePercentage.toFixed(1) + '%'} utilizado · ${freeGB} GB livres para fotos`}
+            {isIsolatedNode ? '0% utilizado · 20.0 GB livres' : `${usagePercentage < 0.1 ? '< 0.1%' : usagePercentage.toFixed(1) + '%'} utilizado · ${freeGB} GB livres para fotos`}
           </small>
         </div>
 
@@ -1025,7 +1046,7 @@ export function StorageExplorerView({
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '18px' }}>
               <div>
                 <h3 style={{ color: '#d9e2e1', margin: 0, fontSize: '15px' }}>Upload de Nova Foto de Cardápio</h3>
-                <p style={{ color: '#6f8387', margin: '2px 0 0', fontSize: '11px' }}>O arquivo será indexado no bucket {bucketName} com CDN pública.</p>
+                <p style={{ color: '#6f8387', margin: '2px 0 0', fontSize: '11px' }}>O arquivo será indexado no bucket {currentBucket} com CDN pública.</p>
               </div>
               <button
                 type="button"

@@ -7,6 +7,8 @@ import {
   Play, Settings, Layers, ArrowUpRight, Check, Sparkles
 } from 'lucide-react'
 import { getApiUrl } from '../lib/api'
+import { isOracleProdNode, isS23Node } from '../lib/nodeCapabilities'
+import { isAdminOrMaster } from '../context/WorkspaceContext'
 
 // Ícone vetorial oficial da Vercel (Triângulo clássico)
 export function VercelIcon({ size = 16, color = 'currentColor', style = {} }: { size?: number; color?: string; style?: React.CSSProperties }) {
@@ -98,7 +100,7 @@ interface VercelDeploymentsViewProps {
 }
 
 export function VercelDeploymentsView({ server, currentUser, doAction, onSwitchServer }: VercelDeploymentsViewProps) {
-  const isMaster = (currentUser?.email || '').trim().toLowerCase() === 'vviniciuslourenco@gmail.com'
+  const isMaster = isAdminOrMaster(currentUser)
 
   const [selectedProjectId, setSelectedProjectId] = useState<string>(isMaster ? 'cloudops_hub' : '')
   const [viewGlobalAnyway, setViewGlobalAnyway] = useState(false)
@@ -121,9 +123,11 @@ export function VercelDeploymentsView({ server, currentUser, doAction, onSwitchS
   const [saveSuccess, setSaveSuccess] = useState(false)
 
   // Carrega configurações e status de deployments
-  const fetchDeployments = async () => {
+  const fetchDeployments = async (projectIdParam?: string) => {
+    const targetProj = projectIdParam ?? selectedProjectId
     try {
       setLoading(true)
+      setError('')
       const userKeyStorage = currentUser?.id ? `vercel_user_token_${currentUser.id}` : 'vercel_user_token'
       const tokenHeader = vercelToken || (typeof window !== 'undefined' ? (localStorage.getItem(userKeyStorage) || (isMaster ? localStorage.getItem('vercel_user_token') : '')) : '') || ''
       
@@ -133,10 +137,16 @@ export function VercelDeploymentsView({ server, currentUser, doAction, onSwitchS
         return
       }
 
-      const res = await fetch(getApiUrl('/api/vercel/deployments?limit=8'), {
+      const projQuery = targetProj ? `&project=${encodeURIComponent(targetProj)}` : ''
+      const res = await fetch(getApiUrl(`/api/vercel/deployments?limit=8${projQuery}`), {
         headers: tokenHeader ? { 'x-vercel-token': tokenHeader } : {}
       })
-      const result = await res.json()
+      const result = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setError(result.error || `Erro HTTP ${res.status} ao consultar Vercel.`)
+        setData(null)
+        return
+      }
       
       if (result.error) {
         setError(result.error)
@@ -146,7 +156,8 @@ export function VercelDeploymentsView({ server, currentUser, doAction, onSwitchS
       setData(result)
     } catch (e: any) {
       console.warn('Erro ao carregar deployments da Vercel:', e.message)
-      setError(e.message)
+      setError(e?.message || 'Erro ao carregar deployments da Vercel.')
+      setData(null)
     } finally {
       setLoading(false)
     }
@@ -157,8 +168,8 @@ export function VercelDeploymentsView({ server, currentUser, doAction, onSwitchS
     try {
       if (isMaster) {
         const res = await fetch(getApiUrl('/api/vercel/config'))
-        const cfg = await res.json()
-        if (cfg) {
+        const cfg = await res.json().catch(() => null)
+        if (res.ok && cfg) {
           setProjectName(cfg.projectName || '')
           setDeployHookUrl(cfg.deployHookUrl || '')
           if (cfg.token && !cfg.token.startsWith('gsk_')) {
@@ -188,17 +199,20 @@ export function VercelDeploymentsView({ server, currentUser, doAction, onSwitchS
   }
 
   useEffect(() => {
-    loadConfig().then(() => {
-      fetchDeployments()
-    })
+    loadConfig()
   }, [currentUser])
+
+  useEffect(() => {
+    fetchDeployments(selectedProjectId)
+  }, [currentUser, selectedProjectId])
 
   // Dispara novo deploy (Redeploy)
   const handleRedeploy = async (deploymentId = '') => {
     try {
       setRedeploying(true)
       doAction('Disparando redeploy na Vercel...')
-      const tokenHeader = vercelToken || localStorage.getItem('vercel_user_token') || ''
+      const userKeyStorage = currentUser?.id ? `vercel_user_token_${currentUser.id}` : 'vercel_user_token'
+      const tokenHeader = vercelToken || (typeof window !== 'undefined' ? (localStorage.getItem(userKeyStorage) || (isMaster ? localStorage.getItem('vercel_user_token') : '')) : '') || ''
 
       const res = await fetch(getApiUrl('/api/vercel/redeploy'), {
         method: 'POST',
@@ -206,16 +220,16 @@ export function VercelDeploymentsView({ server, currentUser, doAction, onSwitchS
           'Content-Type': 'application/json',
           ...(tokenHeader ? { 'x-vercel-token': tokenHeader } : {})
         },
-        body: JSON.stringify({ deploymentId })
+        body: JSON.stringify({ deploymentId, project: selectedProjectId })
       })
 
-      const json = await res.json()
-      if (json.success) {
+      const json = await res.json().catch(() => ({}))
+      if (res.ok && json.success) {
         doAction('✅ Redeploy disparado com sucesso na Vercel!')
         // Aguarda 2 segundos e recarrega os dados para mostrar o novo build
-        setTimeout(fetchDeployments, 2500)
+        setTimeout(() => fetchDeployments(selectedProjectId), 2500)
       } else {
-        doAction(`Erro ao disparar redeploy: ${json.error || 'Falha na requisição'}`)
+        doAction(`Erro ao disparar redeploy: ${json.error || `HTTP ${res.status}`}`)
       }
     } catch (e: any) {
       doAction(`Falha na conexão com o backend: ${e.message}`)
@@ -246,9 +260,9 @@ export function VercelDeploymentsView({ server, currentUser, doAction, onSwitchS
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ token: trimmedToken })
         })
-        const testJson = await testRes.json()
+        const testJson = await testRes.json().catch(() => ({}))
 
-        if (testJson.valid) {
+        if (testRes.ok && testJson.valid) {
           setTokenStatus('valid')
           setTokenUser(testJson.user)
           if (typeof window !== 'undefined') {
@@ -275,7 +289,7 @@ export function VercelDeploymentsView({ server, currentUser, doAction, onSwitchS
 
       // Salva no backend se for Master
       if (isMaster) {
-        await fetch(getApiUrl('/api/vercel/config'), {
+        const cfgRes = await fetch(getApiUrl('/api/vercel/config'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -284,6 +298,11 @@ export function VercelDeploymentsView({ server, currentUser, doAction, onSwitchS
             deployHookUrl: trimmedHook
           })
         })
+        const cfgJson = await cfgRes.json().catch(() => ({}))
+        if (!cfgRes.ok) {
+          setError(cfgJson.error || `Erro HTTP ${cfgRes.status} ao salvar configurações da Vercel.`)
+          return
+        }
       }
 
       setSaveSuccess(true)
@@ -305,7 +324,8 @@ export function VercelDeploymentsView({ server, currentUser, doAction, onSwitchS
   const isReady = latest?.state === 'READY' || latest?.state === 'ready'
   const isBuilding = latest?.state === 'BUILDING' || latest?.state === 'building' || redeploying
 
-  const isMicroVm = isMaster && (server?.ip === '137.131.187.54' || server?.id === 'oracle-micro-02') && !viewGlobalAnyway
+  const isS23 = isS23Node(server)
+  const isMicroVm = isMaster && !!server && !isOracleProdNode(server) && !viewGlobalAnyway
 
   if (isMicroVm) {
     return (
@@ -335,7 +355,7 @@ export function VercelDeploymentsView({ server, currentUser, doAction, onSwitchS
             <div style={{ flex: 1 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                 <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 800, color: '#f0fdfa' }}>
-                  Nó Secundário Selecionado: cloudops-micro-02 (137.131.187.54)
+                  Nó Secundário Selecionado: {server?.name || 'Nó Isolado'} ({server?.ip || ''})
                 </h3>
                 <span style={{
                   fontSize: '11px',
@@ -346,7 +366,7 @@ export function VercelDeploymentsView({ server, currentUser, doAction, onSwitchS
                   color: '#fbbf24',
                   border: '1px solid rgba(245, 158, 11, 0.3)'
                 }}>
-                  Worker VM • Sem Frontends Locais
+                  {isS23 ? 'Edge Homelab • Sem Frontends Locais' : 'Worker VM • Sem Frontends Locais'}
                 </span>
               </div>
               <p style={{ margin: '10px 0 16px', fontSize: '13.5px', color: '#88a6aa', lineHeight: '1.6' }}>
@@ -642,7 +662,7 @@ export function VercelDeploymentsView({ server, currentUser, doAction, onSwitchS
           </span>
         </div>
         <button
-          onClick={fetchDeployments}
+          onClick={() => fetchDeployments(selectedProjectId)}
           disabled={loading}
           style={{
             background: 'transparent',
@@ -662,6 +682,60 @@ export function VercelDeploymentsView({ server, currentUser, doAction, onSwitchS
           <span>Atualizar Lista</span>
         </button>
       </div>
+
+      {error && (
+        <div
+          role="alert"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            padding: '12px 16px',
+            borderRadius: '10px',
+            background: 'rgba(239, 68, 68, 0.12)',
+            border: '1px solid rgba(239, 68, 68, 0.35)',
+            color: '#fca5a5',
+            fontSize: '12.5px'
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <AlertCircle size={16} style={{ color: '#ef4444', flexShrink: 0 }} />
+            <span>{error}</span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+            <button
+              type="button"
+              onClick={() => fetchDeployments(selectedProjectId)}
+              style={{
+                padding: '5px 10px',
+                borderRadius: '6px',
+                background: 'rgba(239, 68, 68, 0.18)',
+                border: '1px solid rgba(239, 68, 68, 0.35)',
+                color: '#fecaca',
+                fontSize: '11px',
+                fontWeight: 600,
+                cursor: 'pointer'
+              }}
+            >
+              Tentar Novamente
+            </button>
+            <button
+              type="button"
+              onClick={() => setError('')}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: '#fca5a5',
+                fontSize: '11px',
+                cursor: 'pointer'
+              }}
+            >
+              Fechar
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 4. TABELA DE DEPLOYMENTS RECENTES */}
       <div style={{ background: '#0a1013', border: '1px solid #162428', borderRadius: '14px', overflow: 'hidden' }}>
@@ -683,6 +757,10 @@ export function VercelDeploymentsView({ server, currentUser, doAction, onSwitchS
           <div style={{ padding: '40px', textAlign: 'center', color: '#68868a', fontSize: '12px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
             <RefreshCw size={16} className="spinning" style={{ color: '#20d6c7' }} />
             <span>Consultando API da Vercel...</span>
+          </div>
+        ) : error && (!data?.deployments || data.deployments.length === 0) ? (
+          <div style={{ padding: '32px 20px', textAlign: 'center', color: '#fca5a5', fontSize: '12px' }}>
+            Não foi possível carregar os deployments de <b>{currentProject?.name || selectedProjectId}</b>.
           </div>
         ) : (!data?.deployments || data.deployments.length === 0) ? (
           <div style={{ padding: '36px 20px', textAlign: 'center' }}>
@@ -951,6 +1029,8 @@ export function VercelDeploymentsView({ server, currentUser, doAction, onSwitchS
                       onClick={() => {
                         setVercelToken('')
                         if (typeof window !== 'undefined') {
+                          const userKeyStorage = currentUser?.id ? `vercel_user_token_${currentUser.id}` : 'vercel_user_token'
+                          localStorage.removeItem(userKeyStorage)
                           localStorage.removeItem('vercel_user_token')
                         }
                         setError('')
@@ -1042,7 +1122,11 @@ export function VercelDeploymentsView({ server, currentUser, doAction, onSwitchS
                     type="button"
                     onClick={() => {
                       setVercelToken('')
-                      if (typeof window !== 'undefined') localStorage.removeItem('vercel_user_token')
+                      if (typeof window !== 'undefined') {
+                        const userKeyStorage = currentUser?.id ? `vercel_user_token_${currentUser.id}` : 'vercel_user_token'
+                        localStorage.removeItem(userKeyStorage)
+                        localStorage.removeItem('vercel_user_token')
+                      }
                     }}
                     style={{
                       background: '#ef4444',

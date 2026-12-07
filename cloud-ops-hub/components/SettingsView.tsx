@@ -1,11 +1,12 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useState, useEffect, useMemo } from 'react'
 import {
   User, Mail, Lock, Shield, Bell, Smartphone, ShieldCheck, Check,
-  RefreshCw, Settings, AlertTriangle, KeyRound, ExternalLink
+  RefreshCw, Settings, AlertTriangle
 } from 'lucide-react'
 import { getApiUrl } from '../lib/api'
+import { isAdminOrMaster } from '../context/WorkspaceContext'
 
 interface SettingsViewProps {
   currentUser: any
@@ -14,34 +15,52 @@ interface SettingsViewProps {
   initialTab?: 'profile' | 'notifications' | 'security'
 }
 
+function readSavedNotifs(userId?: string): Record<string, any> {
+  if (typeof window === 'undefined') return {}
+  try {
+    const raw =
+      localStorage.getItem(`cloudops_notifications_${userId || 'default'}`) ||
+      localStorage.getItem('cloudops_notifications')
+    const parsed = raw ? JSON.parse(raw) : {}
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
 export function SettingsView({
   currentUser,
   setCurrentUser,
   doAction,
   initialTab = 'profile'
 }: SettingsViewProps) {
+  const isAdminUser = isAdminOrMaster(currentUser)
   const [tab, setTab] = useState<'profile' | 'notifications' | 'security'>(initialTab)
 
   // Estados do formulário de perfil
-  const [name, setName] = useState(currentUser?.name || 'Vinícius Lourenço')
-  const [email, setEmail] = useState(currentUser?.email || 'admin@cloudops.io')
+  const [name, setName] = useState(currentUser?.name || 'Usuário')
+  const [email, setEmail] = useState(currentUser?.email || '')
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
 
+  useEffect(() => {
+    setName(currentUser?.name || 'Usuário')
+    setEmail(currentUser?.email || '')
+  }, [currentUser?.name, currentUser?.email])
+
   // Estados de notificações e WhatsApp
-  const savedNotifs = typeof window !== 'undefined' ? JSON.parse(localStorage.getItem('cloudops_notifications') || '{}') : {}
+  const savedNotifs = useMemo(() => readSavedNotifs(currentUser?.id), [currentUser?.id])
   const [notifyDowntime, setNotifyDowntime] = useState(savedNotifs.notifyDowntime ?? true)
   const [notifySsl, setNotifySsl] = useState(savedNotifs.notifySsl ?? true)
   const [notifyEmail, setNotifyEmail] = useState(savedNotifs.notifyEmail ?? true)
-  const [whatsappPhone, setWhatsappPhone] = useState(savedNotifs.whatsappPhone || '558195126839')
-  const [whatsappApiKey, setWhatsappApiKey] = useState(savedNotifs.whatsappApiKey || '7939819')
+  const [whatsappPhone, setWhatsappPhone] = useState(savedNotifs.whatsappPhone || '')
+  const [whatsappApiKey, setWhatsappApiKey] = useState(savedNotifs.whatsappApiKey || '')
   const [discordWebhookUrl, setDiscordWebhookUrl] = useState(savedNotifs.discordWebhookUrl || '')
   const [isTestingWhatsapp, setIsTestingWhatsapp] = useState(false)
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault()
 
-    // Se o usuário preencheu a nova senha, troca de verdade no backend
     if (newPassword || currentPassword) {
       if (!currentPassword || !newPassword) {
         doAction('Preencha a senha atual e a nova senha para alterar a credencial.')
@@ -49,6 +68,14 @@ export function SettingsView({
       }
       if (newPassword.length < 12) {
         doAction('A nova senha precisa ter pelo menos 12 caracteres.')
+        return
+      }
+      if (newPassword.length > 72) {
+        doAction('A nova senha deve ter no máximo 72 caracteres.')
+        return
+      }
+      if (newPassword === currentPassword) {
+        doAction('A nova senha deve ser diferente da senha atual.')
         return
       }
       const token = typeof window !== 'undefined'
@@ -73,21 +100,13 @@ export function SettingsView({
         doAction('Erro de conexão ao alterar a senha: ' + err.message)
         return
       }
+      setCurrentPassword('')
+      setNewPassword('')
+      doAction('Senha alterada com sucesso! 🛡️')
+      return
     }
 
-    const updated = {
-      ...currentUser,
-      name: name.trim() || currentUser?.name,
-      email: email.trim() || currentUser?.email
-    }
-    setCurrentUser(updated)
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('cloudops_user', JSON.stringify(updated))
-    }
-    const changedPassword = !!newPassword
-    setCurrentPassword('')
-    setNewPassword('')
-    doAction(changedPassword ? 'Senha alterada e perfil salvo com sucesso! 🛡️' : 'Dados do perfil salvos com sucesso! 🛡️')
+    doAction('Os dados de identidade são gerenciados pela sessão autenticada. Preencha os campos de senha para alterar sua credencial.')
   }
 
   const handleSaveNotifications = () => {
@@ -100,12 +119,13 @@ export function SettingsView({
       discordWebhookUrl
     }
     if (typeof window !== 'undefined') {
-      localStorage.setItem('cloudops_notifications', JSON.stringify(pref))
+      localStorage.setItem(`cloudops_notifications_${currentUser?.id || 'default'}`, JSON.stringify(pref))
     }
-    doAction('Preferências de notificação salvas com sucesso! 🔔')
+    doAction('Preferências locais de notificação salvas no navegador. 🔔')
   }
 
   const handleTestWhatsapp = async () => {
+    if (!isAdminUser) return
     setIsTestingWhatsapp(true)
     doAction('Enviando notificação de teste para o WhatsApp...')
     try {
@@ -114,11 +134,11 @@ export function SettingsView({
         headers: { 'Content-Type': 'application/json' },
         body: '{}'
       })
-      const data = await res.json()
-      if (data.success) {
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.success) {
         doAction('Notificação enviada com sucesso para o seu WhatsApp! 📲')
       } else {
-        doAction('Aviso: Verifique a chave CallMeBot nas configurações.')
+        doAction(`Aviso: ${data.error || 'Verifique a chave CallMeBot nas configurações.'}`)
       }
     } catch (e: any) {
       doAction('Erro ao testar envio: ' + e.message)
@@ -138,9 +158,11 @@ export function SettingsView({
           <div>
             <div className="flex items-center gap-2.5">
               <h1 className="text-xl font-bold text-slate-100 tracking-tight">Configurações & Perfil</h1>
-              <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-teal-500/10 text-teal-300 border border-teal-500/30">
-                Master Console
-              </span>
+              {isAdminUser && (
+                <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-teal-500/10 text-teal-300 border border-teal-500/30">
+                  Master Console
+                </span>
+              )}
             </div>
             <p className="text-xs text-slate-400 mt-1">
               Gerencie seus dados de acesso, senhas, alertas de incidentes no WhatsApp e cofre criptográfico.
@@ -203,20 +225,20 @@ export function SettingsView({
           {/* Card do Usuário em Destaque */}
           <div className="flex flex-col sm:flex-row items-center sm:items-start gap-5 p-6 rounded-2xl bg-[#090e11] border border-teal-500/20 shadow-lg">
             <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-teal-400 to-teal-700 flex items-center justify-center text-slate-950 font-black text-2xl shadow-[0_0_20px_rgba(32,214,199,0.35)] shrink-0">
-              {(name || currentUser?.name || 'V').charAt(0).toUpperCase()}
+              {(name || currentUser?.name || 'U').charAt(0).toUpperCase()}
             </div>
             <div className="flex-1 text-center sm:text-left">
               <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5">
                 <strong className="text-base font-bold text-slate-100">
-                  {name || currentUser?.name || 'Vinícius Lourenço'}
+                  {name || currentUser?.name || 'Usuário'}
                 </strong>
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  {currentUser?.role || 'admin'} • Permissão Total Multi-Cloud
+                  {currentUser?.role || 'user'}{isAdminUser ? ' • Permissão Total Multi-Cloud' : ' • Acesso Padrão'}
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-1">
-                {email || currentUser?.email || 'vviniciuslourenco@gmail.com'}
+                {email || currentUser?.email || ''}
               </p>
               <div className="flex flex-wrap items-center justify-center sm:justify-start gap-4 mt-3 text-[11px] text-slate-500 font-mono">
                 <span>Tenancy: sa-saopaulo-1 (GRU)</span>
@@ -240,11 +262,10 @@ export function SettingsView({
                   <User size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
                   <input
                     type="text"
-                    required
+                    readOnly
                     value={name}
-                    onChange={e => setName(e.target.value)}
-                    placeholder="Ex: Vinicius Lourenço"
-                    className="w-full h-11 pl-10 pr-3.5 rounded-xl bg-[#070b0d] border border-slate-800 text-slate-100 text-xs focus:outline-none focus:border-teal-400 focus:ring-1 focus:ring-teal-400/40 transition-all placeholder:text-slate-600"
+                    placeholder="Nome da conta"
+                    className="w-full h-11 pl-10 pr-3.5 rounded-xl bg-[#070b0d] border border-slate-800 text-slate-300 text-xs focus:outline-none transition-all placeholder:text-slate-600 cursor-not-allowed opacity-80"
                   />
                 </div>
               </div>
@@ -257,11 +278,10 @@ export function SettingsView({
                   <Mail size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
                   <input
                     type="email"
-                    required
+                    readOnly
                     value={email}
-                    onChange={e => setEmail(e.target.value)}
-                    placeholder="admin@cloudops.io"
-                    className="w-full h-11 pl-10 pr-3.5 rounded-xl bg-[#070b0d] border border-slate-800 text-slate-100 text-xs focus:outline-none focus:border-teal-400 focus:ring-1 focus:ring-teal-400/40 transition-all placeholder:text-slate-600"
+                    placeholder="seu-email@dominio.com"
+                    className="w-full h-11 pl-10 pr-3.5 rounded-xl bg-[#070b0d] border border-slate-800 text-slate-300 text-xs focus:outline-none transition-all placeholder:text-slate-600 cursor-not-allowed opacity-80"
                   />
                 </div>
               </div>
@@ -301,7 +321,7 @@ export function SettingsView({
                   type="password"
                   value={newPassword}
                   onChange={e => setNewPassword(e.target.value)}
-                  placeholder="Mínimo 6 caracteres"
+                  placeholder="Mínimo 12 caracteres"
                   className="w-full h-11 px-3.5 rounded-xl bg-[#070b0d] border border-slate-800 text-slate-100 text-xs focus:outline-none focus:border-teal-400 transition-all placeholder:text-slate-600"
                 />
               </div>
@@ -326,7 +346,8 @@ export function SettingsView({
 
       {tab === 'notifications' && (
         <div className="space-y-6">
-          {/* Card WhatsApp CallMeBot em Destaque */}
+          {/* Card WhatsApp CallMeBot em Destaque (Somente Admin/Master) */}
+          {isAdminUser && (
           <div className="p-6 rounded-2xl bg-gradient-to-br from-emerald-950/20 via-[#090e11] to-slate-900/40 border border-emerald-500/30 shadow-lg space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-3">
@@ -353,7 +374,7 @@ export function SettingsView({
                   type="text"
                   value={whatsappPhone}
                   onChange={e => setWhatsappPhone(e.target.value)}
-                  placeholder="558195126839"
+                  placeholder="Ex: 5511999999999"
                   className="w-full h-11 px-3.5 rounded-xl bg-[#070b0d] border border-slate-800 text-slate-100 text-xs focus:outline-none focus:border-emerald-400 transition-all placeholder:text-slate-600"
                 />
               </div>
@@ -363,7 +384,7 @@ export function SettingsView({
                   API Key CallMeBot
                 </label>
                 <input
-                  type="text"
+                  type="password"
                   value={whatsappApiKey}
                   onChange={e => setWhatsappApiKey(e.target.value)}
                   placeholder="Chave recebida no WhatsApp"
@@ -390,6 +411,7 @@ export function SettingsView({
               </button>
             </div>
           </div>
+          )}
 
           {/* Toggles de Notificações */}
           <div className="p-6 rounded-2xl bg-[#090e11] border border-slate-800/90 shadow-lg space-y-4">

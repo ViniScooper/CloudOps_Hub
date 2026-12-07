@@ -26,7 +26,7 @@ async function authRoutes(fastify, options) {
     });
 
     auditService.logEvent({
-      user: email,
+      user: email.trim().toLowerCase(),
       action: 'REQUEST_ACCESS',
       target: 'system',
       ip: clientIp,
@@ -62,7 +62,7 @@ async function authRoutes(fastify, options) {
     const res = await authService.login(email, password);
 
     auditService.logEvent({
-      user: email || 'anonymous',
+      user: (email || 'anonymous').trim().toLowerCase(),
       action: 'AUTH_LOGIN',
       target: 'cloudops-hub',
       ip: clientIp,
@@ -107,7 +107,7 @@ async function authRoutes(fastify, options) {
     const res = await authService.changePassword(tokenUser.email, currentPassword, newPassword);
 
     auditService.logEvent({
-      user: tokenUser.email,
+      user: request.user?.email || tokenUser.email,
       action: 'AUTH_CHANGE_PASSWORD',
       target: 'cloudops-hub',
       ip: extractClientIp(request),
@@ -122,7 +122,7 @@ async function authRoutes(fastify, options) {
   });
 
   // Gerenciamento Administrativo de Solicitações de Acesso
-  fastify.get('/api/admin/requests', async (request, reply) => {
+  fastify.get('/api/admin/requests', async () => {
     const list = await userManagementService.getAccessRequests();
     return { success: true, requests: list };
   });
@@ -131,42 +131,66 @@ async function authRoutes(fastify, options) {
     const body = request.body || {};
     const requestId = body.requestId || body.id;
     const clientIp = extractClientIp(request);
-    const result = await userManagementService.approveRequest({
-      requestId,
-      email: body.email,
-      name: body.name
-    });
+    const actorEmail = request.user?.email || 'system';
 
-    auditService.logEvent({
-      user: 'admin',
-      action: 'APPROVE_USER_REQUEST',
-      target: `request_${requestId}`,
-      ip: clientIp,
-      status: result.success ? 'SUCCESS' : 'FAILED',
-      details: result.message || result.error
-    });
+    try {
+      const result = await userManagementService.approveRequest({
+        requestId,
+        email: body.email,
+        name: body.name
+      });
 
-    return result;
+      auditService.logEvent({
+        user: actorEmail,
+        action: 'APPROVE_USER_REQUEST',
+        target: `request_${requestId || body.email || 'unknown'}`,
+        ip: clientIp,
+        status: result.success ? 'SUCCESS' : 'FAILED',
+        details: result.message || result.error
+      });
+
+      return result;
+    } catch (err) {
+      auditService.logEvent({
+        user: actorEmail,
+        action: 'APPROVE_USER_REQUEST',
+        target: `request_${requestId || body.email || 'unknown'}`,
+        ip: clientIp,
+        status: 'FAILED',
+        details: err.message
+      });
+      const statusCode = err.statusCode || (err.message && err.message.includes('obrigatórios') ? 400 : (err.message && err.message.includes('não encontrado') ? 404 : 500));
+      return reply.code(statusCode).send({ success: false, error: err.message });
+    }
   });
 
   fastify.post('/api/admin/reject-request', async (request, reply) => {
     const body = request.body || {};
     const requestId = body.requestId || body.id;
     const clientIp = extractClientIp(request);
-    const result = await userManagementService.rejectRequest({
-      requestId,
-      reason: body.reason
-    });
+    const actorEmail = request.user?.email || 'system';
 
-    auditService.logEvent({
-      user: 'admin',
-      action: 'REJECT_USER_REQUEST',
-      target: `request_${requestId}`,
-      ip: clientIp,
-      status: result.success ? 'SUCCESS' : 'FAILED'
-    });
+    try {
+      const result = await userManagementService.rejectRequest({
+        requestId,
+        reason: body.reason
+      });
 
-    return result;
+      auditService.logEvent({
+        user: actorEmail,
+        action: 'REJECT_USER_REQUEST',
+        target: `request_${requestId || 'unknown'}`,
+        ip: clientIp,
+        status: result.success ? 'SUCCESS' : 'FAILED'
+      });
+
+      if (!result.success) {
+        return reply.code(400).send(result);
+      }
+      return result;
+    } catch (err) {
+      return reply.code(500).send({ success: false, error: err.message });
+    }
   });
 
   fastify.get('/api/admin/users', async () => {

@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { Network, Plus, Server, Check, X } from 'lucide-react'
 import { ProxyHost, Server as ServerType } from '../types'
+import { getProxiesStorageKey, isMicroNode, isS23Node, nodeHasCapability } from '../lib/nodeCapabilities'
 
 interface NginxViewProps {
   server: ServerType | null
@@ -50,9 +51,33 @@ export function NginxView({
     )
   }
 
-  const isS23 = server.id === 's23fe-homelab' || server.name?.includes('S23')
-  const isMicro = server.ip === '137.131.187.54' || server.id === 'oracle-micro-02' || server.name?.includes('micro')
-  const nginxContainerName = isS23 ? 'Proxy Local (:8080 -> :18080)' : isMicro ? 'nginx-proxy' : 'nginx-manager-nginx-1'
+  const isS23 = isS23Node(server)
+  const isMicro = isMicroNode(server)
+  const proxiesStorageKey = getProxiesStorageKey(server)
+
+  if (isS23 || !nodeHasCapability(server, 'nginx')) {
+    return (
+      <div>
+        <div className="section-heading">
+          <div>
+            <h2>Nginx Proxy Reverso & API Gateway</h2>
+            <p>Nó selecionado: {server.name} ({server.ip})</p>
+          </div>
+        </div>
+        <div className="panel" style={{ padding: '48px 24px', textAlign: 'center', marginTop: '16px', borderColor: 'rgba(16, 185, 129, 0.25)', background: 'linear-gradient(145deg, #0d1815, #080c0e)' }}>
+          <div style={{ width: '56px', height: '56px', borderRadius: '50%', background: 'rgba(16, 185, 129, 0.1)', display: 'grid', placeItems: 'center', margin: '0 auto 16px', color: '#10b981' }}>
+            <Network size={28} />
+          </div>
+          <h3 style={{ margin: '0 0 8px', fontSize: '17px', color: '#edf4f2' }}>Galaxy S23 FE — Nó Edge Isolado (Sem Nginx)</h3>
+          <p style={{ margin: '0 auto', fontSize: '12.5px', color: '#8fa4a8', maxWidth: '520px', lineHeight: 1.6 }}>
+            Este nó opera por túnel SSH reverso (<code>127.0.0.1:18022</code> / HTTP <code>:18080</code>) sem proxy reverso Nginx ou daemon Docker. Os hosts configurados nas VMs Oracle permanecem isolados.
+          </p>
+        </div>
+      </div>
+    )
+  }
+
+  const nginxContainerName = isMicro ? 'nginx-proxy' : 'nginx-manager-nginx-1'
 
   return (
     <>
@@ -186,7 +211,7 @@ export function NginxView({
                   onClick={() => {
                     const updated = proxyHosts.filter((_, idx) => idx !== editingProxyIndex)
                     setProxyHosts(updated)
-                    localStorage.setItem('cloudops_proxies', JSON.stringify(updated))
+                    localStorage.setItem(proxiesStorageKey, JSON.stringify(updated))
                     setEditProxyOpen(false)
                     doAction('Host removido do Nginx com sucesso!')
                   }}
@@ -207,7 +232,7 @@ export function NginxView({
                     updated = [...proxyHosts, newHost]
                   }
                   setProxyHosts(updated)
-                  localStorage.setItem('cloudops_proxies', JSON.stringify(updated))
+                  localStorage.setItem(proxiesStorageKey, JSON.stringify(updated))
                   setEditProxyOpen(false)
                   doAction(`Host ${proxyDomain} salvo no Nginx e recarregado! 🚀`)
                 }}

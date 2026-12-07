@@ -22,11 +22,12 @@ async function login(email, password) {
   // 1. Tenta buscar no banco de dados MySQL
   let user = await db.getUserByEmail(cleanEmail);
 
-  // 2. Se não encontrar no MySQL, busca no users.json local
+  // 2. Se não encontrar no Oracle ATP, busca no users.json local
   if (!user) {
     const fs = require('fs');
     const path = require('path');
-    const USERS_FILE = path.join(__dirname, '..', 'database', 'users.json');
+    const dataDir = process.env.CLOUDOPS_DATA_DIR || path.join(__dirname, '..', 'database');
+    const USERS_FILE = path.join(dataDir, 'users.json');
     if (fs.existsSync(USERS_FILE)) {
       try {
         const jsonList = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8'));

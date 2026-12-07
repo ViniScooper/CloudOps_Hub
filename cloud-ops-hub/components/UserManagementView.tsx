@@ -30,29 +30,41 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ doAction
   const [requests, setRequests] = useState<RequestItem[]>([])
   const [users, setUsers] = useState<UserItem[]>([])
   const [isLoading, setIsLoading] = useState(false)
+  const [error, setError] = useState('')
   const [approvingId, setApprovingId] = useState<string | null>(null)
   const [approvedResult, setApprovedResult] = useState<{ email: string; name: string; tempPassword?: string } | null>(null)
   const [filter, setFilter] = useState<'all' | 'pending' | 'approved'>('pending')
 
   const loadData = async () => {
     setIsLoading(true)
+    setError('')
     try {
       const [reqRes, usersRes] = await Promise.all([
         fetch(getApiUrl('/api/admin/requests')),
         fetch(getApiUrl('/api/admin/users'))
       ])
 
-      const reqData = await reqRes.json()
-      if (reqData.success && Array.isArray(reqData.requests)) {
+      const errors: string[] = []
+      const reqData = await reqRes.json().catch(() => ({}))
+      if (reqRes.ok && reqData.success && Array.isArray(reqData.requests)) {
         setRequests(reqData.requests)
+      } else {
+        errors.push(reqData.error || `Erro HTTP ${reqRes.status} ao carregar solicitações.`)
       }
 
-      const usersData = await usersRes.json()
-      if (usersData.success && Array.isArray(usersData.users)) {
+      const usersData = await usersRes.json().catch(() => ({}))
+      if (usersRes.ok && usersData.success && Array.isArray(usersData.users)) {
         setUsers(usersData.users)
+      } else {
+        errors.push(usersData.error || `Erro HTTP ${usersRes.status} ao carregar usuários.`)
+      }
+
+      if (errors.length > 0) {
+        setError(errors.join(' | '))
       }
     } catch (err: any) {
       console.error('Erro ao carregar dados de usuários:', err)
+      setError(err?.message || 'Falha ao carregar dados de usuários.')
     } finally {
       setIsLoading(false)
     }
@@ -75,8 +87,8 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ doAction
           name: req.name
         })
       })
-      const data = await res.json()
-      if (data.success) {
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.success) {
         doAction(`✅ Acesso aprovado para ${req.name}! Email enviado com a senha.`)
         setApprovedResult({
           email: req.email,
@@ -85,7 +97,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ doAction
         })
         loadData()
       } else {
-        doAction(`Erro ao aprovar: ${data.error || 'Falha na requisição'}`)
+        doAction(`Erro ao aprovar: ${data.error || `HTTP ${res.status}`}`)
       }
     } catch (err: any) {
       doAction(`Falha na aprovação: ${err.message}`)
@@ -102,10 +114,12 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ doAction
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ requestId: req.id })
       })
-      const data = await res.json()
-      if (data.success) {
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.success) {
         doAction(`Solicitação de ${req.name} marcada como rejeitada.`)
         loadData()
+      } else {
+        doAction(`Erro ao rejeitar: ${data.error || `HTTP ${res.status}`}`)
       }
     } catch (err: any) {
       doAction(`Erro ao rejeitar: ${err.message}`)
@@ -147,6 +161,55 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ doAction
           </button>
         </div>
       </div>
+
+      {/* Alerta de Erro */}
+      {error && (
+        <div
+          role="alert"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            padding: '12px 16px',
+            borderRadius: '10px',
+            background: 'rgba(239, 68, 68, 0.12)',
+            border: '1px solid rgba(239, 68, 68, 0.35)',
+            color: '#fca5a5',
+            fontSize: '12px'
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <AlertCircle size={16} style={{ color: '#ef4444', flexShrink: 0 }} />
+            <span>{error}</span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+            <button
+              type="button"
+              onClick={loadData}
+              style={{
+                padding: '4px 10px',
+                borderRadius: '6px',
+                background: 'rgba(239, 68, 68, 0.18)',
+                border: '1px solid rgba(239, 68, 68, 0.35)',
+                color: '#fecaca',
+                fontSize: '11px',
+                fontWeight: 600,
+                cursor: 'pointer'
+              }}
+            >
+              Tentar Novamente
+            </button>
+            <button
+              type="button"
+              onClick={() => setError('')}
+              style={{ background: 'transparent', border: 'none', color: '#fca5a5', fontSize: '11px', cursor: 'pointer' }}
+            >
+              Fechar
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Alerta de Sucesso / Modal de Confirmação com Senha Gerada */}
       {approvedResult && (
@@ -427,7 +490,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ doAction
                   fontWeight: 800,
                   fontSize: '11px'
                 }}>
-                  {u.name.charAt(0).toUpperCase()}
+                  {(u.name || u.email || 'U').charAt(0).toUpperCase()}
                 </div>
                 <div>
                   <strong style={{ fontSize: '12px', color: '#f0fdfa' }}>{u.name}</strong>

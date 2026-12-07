@@ -22,6 +22,7 @@ import {
   X
 } from 'lucide-react'
 import { getApiUrl } from '../lib/api'
+import { isS23Node, nodeHasCapability } from '../lib/nodeCapabilities'
 import { LiveContainerLogs } from './LiveContainerLogs'
 
 interface TelemetryLog {
@@ -39,7 +40,7 @@ interface TelemetryLog {
 }
 
 export function LogsTelemetryView({ server, doAction }: { server?: any; doAction: (msg: string) => void }) {
-  const isS23 = server?.id === 's23fe-homelab' || server?.name?.includes('S23')
+  const isS23 = isS23Node(server) || (!!server && !nodeHasCapability(server, 'logs'))
   const [logs, setLogs] = useState<TelemetryLog[]>([])
   const [metrics, setMetrics] = useState({ total: 0, errors: 0, warnings: 0, info: 0 })
   const [loading, setLoading] = useState(false)
@@ -50,7 +51,7 @@ export function LogsTelemetryView({ server, doAction }: { server?: any; doAction
   const [autoRefresh, setAutoRefresh] = useState(false)
   const [activeTab, setActiveTab] = useState<'telemetry' | 'docker'>('docker')
 
-  const fetchLogs = async () => {
+  const fetchLogs = async (signal?: AbortSignal) => {
     if (isS23) {
       setLogs([])
       setMetrics({ total: 0, errors: 0, warnings: 0, info: 0 })
@@ -62,14 +63,20 @@ export function LogsTelemetryView({ server, doAction }: { server?: any; doAction
       if (filterLevel !== 'ALL') params.append('level', filterLevel)
       if (filterSource !== 'ALL') params.append('source', filterSource)
       if (searchTerm.trim()) params.append('search', searchTerm.trim())
+      if (server?.id) params.append('serverId', server.id)
+      if (server?.ip) params.append('ip', server.ip)
 
-      const res = await fetch(getApiUrl(`/api/telemetry/logs?${params.toString()}`))
-      const data = await res.json()
+      const res = await fetch(getApiUrl(`/api/telemetry/logs?${params.toString()}`), { signal })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`)
+      }
       if (data.logs) {
         setLogs(data.logs)
         setMetrics(data.metrics || { total: 0, errors: 0, warnings: 0, info: 0 })
       }
     } catch (err: any) {
+      if (err?.name === 'AbortError') return
       console.error('Erro ao buscar logs de telemetria:', err.message)
     } finally {
       setLoading(false)
@@ -77,24 +84,32 @@ export function LogsTelemetryView({ server, doAction }: { server?: any; doAction
   }
 
   useEffect(() => {
-    fetchLogs()
-    let timer: any = null
-    if (autoRefresh) {
-      timer = setInterval(fetchLogs, 5000)
+    const controller = new AbortController()
+    fetchLogs(controller.signal)
+    let timer: ReturnType<typeof setInterval> | null = null
+    if (autoRefresh && !isS23) {
+      timer = setInterval(() => fetchLogs(controller.signal), 5000)
     }
-    return () => { if (timer) clearInterval(timer) }
-  }, [filterLevel, filterSource, searchTerm, autoRefresh])
+    return () => {
+      controller.abort()
+      if (timer) clearInterval(timer)
+    }
+  }, [filterLevel, filterSource, searchTerm, autoRefresh, server?.id, server?.ip, isS23])
 
   const handleClear = async () => {
+    if (isS23) {
+      doAction('Limpeza de telemetria não disponível no nó Edge S23 FE.')
+      return
+    }
     if (!confirm('Deseja realmente limpar todos os logs de telemetria?')) return
     try {
       let res = await fetch(getApiUrl('/api/telemetry/clear'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({})
+        body: JSON.stringify({ serverId: server?.id })
       })
       if (!res.ok) {
-        res = await fetch(getApiUrl('/api/telemetry/clear'))
+        throw new Error(`HTTP ${res.status}`)
       }
       setLogs([])
       setMetrics({ total: 0, errors: 0, warnings: 0, info: 0 })
@@ -102,6 +117,20 @@ export function LogsTelemetryView({ server, doAction }: { server?: any; doAction
     } catch (err: any) {
       doAction(`Erro ao limpar: ${err.message}`)
     }
+  }
+
+  if (isS23) {
+    return (
+      <div className="panel" style={{ padding: '48px 24px', textAlign: 'center', borderColor: 'rgba(16, 185, 129, 0.25)', background: 'linear-gradient(145deg, #0d1815, #080c0e)' }}>
+        <div style={{ width: '56px', height: '56px', borderRadius: '50%', background: 'rgba(16, 185, 129, 0.1)', display: 'grid', placeItems: 'center', margin: '0 auto 16px', color: '#10b981' }}>
+          <Terminal size={28} />
+        </div>
+        <h3 style={{ margin: '0 0 8px', fontSize: '18px', color: '#edf4f2' }}>Galaxy S23 FE — Telemetria & Docker Isolados</h3>
+        <p style={{ margin: '0 auto', fontSize: '13px', color: '#8fa4a8', maxWidth: '520px', lineHeight: 1.6 }}>
+          Este nó Edge não executa containers Docker e não compartilha o histórico de telemetria HTTP da Oracle Prod. Use a aba <b>Terminal</b> para inspecionar logs do Ubuntu ARM64.
+        </p>
+      </div>
+    )
   }
 
   return (

@@ -1,43 +1,112 @@
 const fs = require('fs');
 const path = require('path');
+const secretProvider = require('./secretProvider');
+const { readJsonSafe, writeJsonAtomic } = require('./storageHelper');
 
-const CONFIG_FILE = path.resolve(__dirname, '../database/vercel_config.json');
+function getConfigFile() {
+  const baseDir = process.env.CLOUDOPS_DATA_DIR || path.join(__dirname, '..', 'database');
+  return path.join(baseDir, 'vercel_config.json');
+}
 
-// Carrega ou salva configuração localmente
-function getVercelConfig() {
+function isMaskedSecret(val) {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  return /^\*+$/.test(trimmed) || trimmed.includes('****') || trimmed.includes('••••');
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  if (timer.unref) timer.unref();
   try {
-    if (fs.existsSync(CONFIG_FILE)) {
-      const data = fs.readFileSync(CONFIG_FILE, 'utf8');
-      return JSON.parse(data);
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function normalizeVercelProject(name) {
+  if (!name || typeof name !== 'string') return '';
+  const clean = name.trim();
+  const map = {
+    cloudops_hub: 'cloudops-hub',
+    controle_financeiro: 'controle-financeiro'
+  };
+  return map[clean] || clean;
+}
+
+async function getVercelConfig() {
+  const configFile = getConfigFile();
+  const rawDisk = fs.existsSync(configFile) ? (readJsonSafe(configFile, {}) || {}) : {};
+  let encrypted = {};
+  try {
+    encrypted = await secretProvider.getSecrets('vercel_config');
+  } catch {}
+
+  const diskToken = rawDisk.token && !isMaskedSecret(rawDisk.token) ? rawDisk.token : '';
+  const diskHook = rawDisk.deployHookUrl && !isMaskedSecret(rawDisk.deployHookUrl) ? rawDisk.deployHookUrl : '';
+
+  // Auto-migração: move credenciais em plaintext de vercel_config.json para vercel_config.enc
+  if (diskToken || diskHook) {
+    const nextSecrets = {
+      token: encrypted.token || diskToken,
+      deployHookUrl: encrypted.deployHookUrl || diskHook
+    };
+    try {
+      await secretProvider.saveSecrets('vercel_config', nextSecrets);
+      const { token: _t, deployHookUrl: _h, ...nonSecret } = rawDisk;
+      writeJsonAtomic(configFile, nonSecret);
+      encrypted = nextSecrets;
+    } catch (err) {
+      console.warn('[VercelService] Falha ao migrar segredos da Vercel:', err.message);
     }
-  } catch (e) {
-    console.warn('[VercelService] Erro ao ler vercel_config.json:', e.message);
   }
 
   return {
-    token: process.env.VERCEL_TOKEN || '',
-    projectName: process.env.VERCEL_PROJECT_NAME || '',
-    teamId: process.env.VERCEL_TEAM_ID || '',
-    deployHookUrl: process.env.VERCEL_DEPLOY_HOOK_URL || '',
-    productionDomain: process.env.VERCEL_DOMAIN || ''
+    token: encrypted.token || diskToken || process.env.VERCEL_TOKEN || '',
+    projectName: rawDisk.projectName || process.env.VERCEL_PROJECT_NAME || '',
+    teamId: rawDisk.teamId || process.env.VERCEL_TEAM_ID || '',
+    deployHookUrl: encrypted.deployHookUrl || diskHook || process.env.VERCEL_DEPLOY_HOOK_URL || '',
+    productionDomain: rawDisk.productionDomain || process.env.VERCEL_DOMAIN || ''
   };
 }
 
-function saveVercelConfig(newConfig) {
-  const current = getVercelConfig();
-  const merged = { ...current, ...newConfig };
-  const dir = path.dirname(CONFIG_FILE);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  fs.writeFileSync(CONFIG_FILE, JSON.stringify(merged, null, 2), 'utf8');
-  return merged;
+async function saveVercelConfig(newConfig = {}) {
+  const current = await getVercelConfig();
+  const configFile = getConfigFile();
+
+  const nextToken = (newConfig.token !== undefined && !isMaskedSecret(newConfig.token))
+    ? String(newConfig.token).trim()
+    : current.token;
+
+  const nextHook = (newConfig.deployHookUrl !== undefined && !isMaskedSecret(newConfig.deployHookUrl))
+    ? String(newConfig.deployHookUrl).trim()
+    : current.deployHookUrl;
+
+  await secretProvider.saveSecrets('vercel_config', {
+    token: nextToken,
+    deployHookUrl: nextHook
+  });
+
+  const nonSecret = {
+    projectName: newConfig.projectName !== undefined ? String(newConfig.projectName).trim() : current.projectName,
+    teamId: newConfig.teamId !== undefined ? String(newConfig.teamId).trim() : current.teamId,
+    productionDomain: newConfig.productionDomain !== undefined ? String(newConfig.productionDomain).trim() : current.productionDomain
+  };
+
+  writeJsonAtomic(configFile, nonSecret);
+
+  return {
+    ...nonSecret,
+    token: nextToken,
+    deployHookUrl: nextHook
+  };
 }
 
-// Helper de requisição à API oficial da Vercel
 async function vercelFetch(endpoint, options = {}, userToken = '') {
-  const config = getVercelConfig();
-  const token = userToken || config.token;
+  const config = await getVercelConfig();
+  const effectiveUserToken = isMaskedSecret(userToken) ? '' : String(userToken || '').trim();
+  const token = effectiveUserToken || config.token;
 
   if (!token) {
     throw new Error('Token da Vercel não configurado. Por favor, informe seu token no topo da página.');
@@ -45,10 +114,10 @@ async function vercelFetch(endpoint, options = {}, userToken = '') {
 
   let url = `https://api.vercel.com${endpoint}`;
   if (config.teamId && !url.includes('teamId=')) {
-    url += (url.includes('?') ? '&' : '?') + `teamId=${config.teamId}`;
+    url += (url.includes('?') ? '&' : '?') + `teamId=${encodeURIComponent(config.teamId)}`;
   }
 
-  const response = await fetch(url, {
+  const response = await fetchWithTimeout(url, {
     ...options,
     headers: {
       'Authorization': `Bearer ${token}`,
@@ -71,7 +140,6 @@ async function vercelFetch(endpoint, options = {}, userToken = '') {
   return await response.json();
 }
 
-// Testa o token do usuário e retorna os dados do perfil
 async function testToken(token) {
   try {
     const user = await vercelFetch('/v2/user', {}, token);
@@ -91,11 +159,13 @@ async function testToken(token) {
   }
 }
 
-// Lista os últimos deployments do projeto
 async function getDeployments(limit = 10, userToken = '', projectName = '') {
-  const config = getVercelConfig();
-  const token = userToken || config.token;
-  const targetProject = projectName || config.projectName;
+  const config = await getVercelConfig();
+  const effectiveUserToken = isMaskedSecret(userToken) ? '' : String(userToken || '').trim();
+  const token = effectiveUserToken || config.token;
+  const targetProject = normalizeVercelProject(projectName || config.projectName);
+  const parsedLimit = Number.parseInt(limit, 10);
+  const safeLimit = Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), 100) : 10;
 
   if (!token) {
     return {
@@ -108,17 +178,17 @@ async function getDeployments(limit = 10, userToken = '', projectName = '') {
   }
 
   try {
-    const data = await vercelFetch(
-      `/v6/deployments?app=${encodeURIComponent(targetProject)}&limit=${limit}`,
-      {},
-      token
-    );
+    const qs = new URLSearchParams({ limit: String(safeLimit) });
+    if (targetProject) {
+      qs.set('app', targetProject);
+    }
+    const data = await vercelFetch(`/v6/deployments?${qs.toString()}`, {}, token);
 
-    const deployments = (data.deployments || []).map(d => ({
+    const deployments = (data.deployments || []).map((d) => ({
       id: d.uid || d.id,
       name: d.name,
       url: d.url ? `https://${d.url}` : '',
-      state: d.state || d.status || 'READY', // READY, BUILDING, ERROR, CANCELED
+      state: d.state || d.status || 'READY',
       target: d.target || (d.meta?.githubCommitRef === 'main' ? 'production' : 'preview'),
       createdAt: d.created || d.createdAt,
       buildingAt: d.buildingAt,
@@ -154,10 +224,9 @@ async function getDeployments(limit = 10, userToken = '', projectName = '') {
   }
 }
 
-// Dispara um novo deploy (Redeploy) na Vercel
 async function triggerRedeploy(optionsOrId = '', userTokenArg = '', projectNameArg = '') {
-  const config = getVercelConfig();
-  
+  const config = await getVercelConfig();
+
   let deploymentId = '';
   let userToken = userTokenArg;
   let projectName = projectNameArg;
@@ -170,13 +239,17 @@ async function triggerRedeploy(optionsOrId = '', userTokenArg = '', projectNameA
     deploymentId = optionsOrId || '';
   }
 
-  const token = userToken || config.token;
-  const targetProject = projectName || config.projectName;
+  const effectiveUserToken = isMaskedSecret(userToken) ? '' : String(userToken || '').trim();
+  const token = effectiveUserToken || config.token;
+  const targetProject = normalizeVercelProject(projectName || config.projectName);
 
-  // Se houver Deploy Hook configurado e o projeto for o mesmo da configuração padrão
-  if (config.deployHookUrl && (!projectName || projectName === config.projectName)) {
+  if (
+    config.deployHookUrl &&
+    config.deployHookUrl.startsWith('https://api.vercel.com/') &&
+    (!projectName || normalizeVercelProject(projectName) === normalizeVercelProject(config.projectName))
+  ) {
     try {
-      const hookRes = await fetch(config.deployHookUrl, { method: 'POST' });
+      const hookRes = await fetchWithTimeout(config.deployHookUrl, { method: 'POST' }, 15000);
       if (hookRes.ok) {
         const hookData = await hookRes.json().catch(() => ({}));
         return {
@@ -195,16 +268,15 @@ async function triggerRedeploy(optionsOrId = '', userTokenArg = '', projectNameA
     throw new Error('Token da Vercel não configurado para executar o redeploy.');
   }
 
-  // Se passou o ID do deployment específico para recompilar
   if (deploymentId) {
     try {
       const res = await vercelFetch(
-        `/v13/deployments?forceNew=1`,
+        '/v13/deployments?forceNew=1',
         {
           method: 'POST',
           body: JSON.stringify({
             name: targetProject,
-            deploymentId: deploymentId
+            deploymentId
           })
         },
         token
@@ -220,9 +292,8 @@ async function triggerRedeploy(optionsOrId = '', userTokenArg = '', projectNameA
     }
   }
 
-  // Fallback: Busca o último deployment (preferencialmente bem-sucedido) do projeto e dispara o redeploy dele
   const current = await getDeployments(5, token, targetProject);
-  const targetDep = current.deployments?.find(d => d.state === 'READY') || current.latest;
+  const targetDep = current.deployments?.find((d) => d.state === 'READY') || current.latest;
   const targetId = targetDep?.id;
 
   if (!targetId) {
@@ -230,7 +301,7 @@ async function triggerRedeploy(optionsOrId = '', userTokenArg = '', projectNameA
   }
 
   const res = await vercelFetch(
-    `/v13/deployments?forceNew=1`,
+    '/v13/deployments?forceNew=1',
     {
       method: 'POST',
       body: JSON.stringify({

@@ -3,6 +3,8 @@
 import { useState, useRef, useEffect } from 'react'
 import { TerminalSquare, RotateCcw, Server } from 'lucide-react'
 import { getApiUrl } from '../lib/api'
+import { getExecTarget, getNodeProfile, getSshKeyStorageKey } from '../lib/nodeCapabilities'
+import { useWorkspace } from '../context/WorkspaceContext'
 import { Server as ServerType, TerminalEntry } from '../types'
 
 interface TerminalViewProps {
@@ -18,14 +20,20 @@ export function TerminalView({
   doAction,
   setConnectModalOpen
 }: TerminalViewProps) {
+  const { currentUser, isAdminUser } = useWorkspace()
+  const profile = getNodeProfile(server)
+  const isS23 = profile.isS23
+
   const [terminalInput, setTerminalInput] = useState('')
   const [terminalHistory, setTerminalHistory] = useState<TerminalEntry[]>([
     { time: '16:00:10', type: 'info', text: 'CloudOps Hub Zero Trust SSH Session connected' },
-    { time: '16:00:15', type: 'info', text: 'Sessão SSH Zero Trust autenticada e ativa na porta 22.' },
-    { time: '16:01:22', type: 'info', text: 'Sessão pronta. Experimente: uptime, free -m, df -h, docker ps' },
+    { time: '16:00:15', type: 'info', text: 'Sessão SSH Zero Trust autenticada.' },
+    { time: '16:01:22', type: 'info', text: 'Sessão pronta. Experimente: uptime, free -m, df -h' },
   ])
   const [isExecutingCmd, setIsExecutingCmd] = useState(false)
-  const [historyCmds, setHistoryCmds] = useState<string[]>(['docker ps', 'free -m', 'df -h', 'uptime'])
+  const [historyCmds, setHistoryCmds] = useState<string[]>(
+    isS23 ? ['uname -a', 'free -m', 'df -h', 'uptime'] : ['docker ps', 'free -m', 'df -h', 'uptime']
+  )
   const [historyPointer, setHistoryPointer] = useState<number>(-1)
   const terminalEndRef = useRef<HTMLDivElement>(null)
   const terminalInputRef = useRef<HTMLInputElement>(null)
@@ -34,23 +42,22 @@ export function TerminalView({
     terminalEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [terminalHistory])
 
-  const isS23 = server?.id === 's23fe-homelab' || server?.name?.includes('S23')
-
   useEffect(() => {
     if (!server) return
     const now = new Date().toTimeString().split(' ')[0]
+    setHistoryCmds(isS23 ? ['uname -a', 'free -m', 'df -h', 'uptime'] : ['docker ps', 'free -m', 'df -h', 'uptime'])
     setTerminalHistory([
       { time: now, type: 'info', text: `CloudOps Hub Zero Trust SSH Session connected to ${server.name} (${server.ip})` },
       { time: now, type: 'info', text: isS23
-        ? `Sessão SSH Zero Trust ativa via Túnel Reverso (127.0.0.1:18022 · Termux/Ubuntu ARM64).`
-        : `Sessão SSH Zero Trust autenticada e ativa na porta 22 para ubuntu@${server.ip}.`
+        ? `Sessão SSH Zero Trust ativa via Túnel Reverso (127.0.0.1:18022 · u0_a719 · Termux/Ubuntu ARM64).`
+        : `Sessão SSH Zero Trust autenticada e ativa na porta ${profile.sshPort} para ${profile.sshUser}@${server.ip}.`
       },
       { time: now, type: 'info', text: isS23
         ? 'Sessão pronta. Experimente: uname -a, free -m, df -h, proot-distro list'
         : 'Sessão pronta. Experimente: uptime, free -m, df -h, docker ps'
       },
     ])
-  }, [server?.id, server?.ip, isS23])
+  }, [server?.id, server?.ip, isS23, profile.sshPort, profile.sshUser])
 
   if (!server && isFullTab) {
     return (
@@ -79,7 +86,7 @@ export function TerminalView({
 
   const getPrivateKey = () => {
     if (typeof window !== 'undefined') {
-      return localStorage.getItem('cloudops_ssh_key') || ''
+      return localStorage.getItem(getSshKeyStorageKey(currentUser, isAdminUser)) || ''
     }
     return ''
   }
@@ -90,20 +97,23 @@ export function TerminalView({
     const now = new Date().toTimeString().split(' ')[0]
     setTerminalHistory(prev => [...prev, { time: now, type: 'info', text: `$ ${cmd}` }])
     try {
+      const target = getExecTarget(server)
       const res = await fetch(getApiUrl('/api/servers/exec'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ip: server.ip,
-          port: isS23 ? 18022 : 22,
-          user: isS23 ? 'u0_a719' : 'ubuntu',
-          serverId: server.id,
+          ...target,
           command: cmd,
           privateKey: getPrivateKey()
         })
       })
-      const d = await res.json()
-      setTerminalHistory(prev => [...prev, { time: now, type: 'log', text: d.output || 'Concluído com sucesso.' }])
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok || d.success === false || d.error) {
+        const errMsg = d.error || d.output || `Erro HTTP ${res.status} ao executar comando.`
+        setTerminalHistory(prev => [...prev, { time: now, type: 'error', text: errMsg }])
+      } else {
+        setTerminalHistory(prev => [...prev, { time: now, type: 'log', text: d.output || 'Concluído com sucesso.' }])
+      }
     } catch (e: any) {
       setTerminalHistory(prev => [...prev, { time: now, type: 'error', text: 'Erro: ' + e.message }])
     } finally {
@@ -135,7 +145,7 @@ export function TerminalView({
             <p>
               <span className="live-dot" /> {server?.name || 'Local Shell'} 
               <span className="terminal-separator">•</span> 
-              {server ? `ubuntu@${server.ip}` : 'desconectado'} (Zero Trust SSH:22)
+              {server ? `${profile.sshUser}@${server.ip}` : 'desconectado'} ({isS23 ? 'Reverse Tunnel SSH:18022' : `Zero Trust SSH:${profile.sshPort}`})
             </p>
           </div>
           <div className="terminal-actions">
@@ -156,14 +166,24 @@ export function TerminalView({
               <span className="tab-dot" /> bash ({server?.id || 'instance-bytedata'})
             </span>
             <span style={{ color: '#294043', fontSize: '10px' }}>| Atalhos:</span>
-            {[
-              { label: 'docker ps', cmd: 'docker ps --format "table {{.Names}}\\t{{.Status}}\\t{{.Ports}}"' },
-              { label: 'free -m', cmd: 'free -m' },
-              { label: 'df -h', cmd: 'df -h /' },
-              { label: 'uptime', cmd: 'uptime' },
-              { label: 'top (CPU)', cmd: 'top -b -n 1 | head -n 12' },
-              { label: 'portas ativas', cmd: 'netstat -tuln | grep LISTEN' },
-            ].map(fastCmd => (
+            {(isS23
+              ? [
+                  { label: 'uname -a', cmd: 'uname -a' },
+                  { label: 'free -m', cmd: 'free -m' },
+                  { label: 'df -h', cmd: 'df -h /' },
+                  { label: 'uptime', cmd: 'uptime' },
+                  { label: 'proot-distro', cmd: 'proot-distro list' },
+                  { label: 'portas ativas', cmd: 'ss -tuln' },
+                ]
+              : [
+                  { label: 'docker ps', cmd: 'docker ps --format "table {{.Names}}\\t{{.Status}}\\t{{.Ports}}"' },
+                  { label: 'free -m', cmd: 'free -m' },
+                  { label: 'df -h', cmd: 'df -h /' },
+                  { label: 'uptime', cmd: 'uptime' },
+                  { label: 'top (CPU)', cmd: 'top -b -n 1 | head -n 12' },
+                  { label: 'portas ativas', cmd: 'netstat -tuln | grep LISTEN' },
+                ]
+            ).map(fastCmd => (
               <button 
                 key={fastCmd.label}
                 className="terminal-tab" 
@@ -220,7 +240,7 @@ export function TerminalView({
               style={{ marginTop: '12px', display: 'flex', alignItems: 'center', gap: '6px', background: '#0a1012', padding: '6px 8px', borderRadius: '4px', border: '1px solid #162426' }}
             >
               <span style={{ color: '#20d6c7', fontWeight: 600, fontSize: '11px' }}>
-                {server ? `ubuntu@${server.name}:~` : 'ubuntu@instance-bytedata:~'}
+                {server ? `${profile.sshUser}@${server.name}:~` : 'ubuntu@instance-bytedata:~'}
               </span> 
               <b style={{ color: '#6f8387' }}>$</b> 
               <input 

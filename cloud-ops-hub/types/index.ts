@@ -16,7 +16,14 @@ export interface Server {
   diskUsed: string
   diskTotal: string
   color: string
+  uptime?: string
+  sshPort?: number
+  sshUser?: string
+  port?: number
+  user?: string
 }
+
+export type DockerAction = 'start' | 'stop' | 'restart' | 'pause' | 'unpause'
 
 export interface ContainerItem {
   name: string

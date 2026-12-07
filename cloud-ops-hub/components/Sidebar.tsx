@@ -12,15 +12,15 @@ import { useWorkspace } from '../context/WorkspaceContext'
 
 export const navSections: Array<{
   title: string
-  items: Array<{ label: string; icon: any; badge?: string }>
+  items: Array<{ label: string; icon: any; badge?: string; adminOnly?: boolean }>
 }> = [
   {
     title: 'Principal',
     items: [
       { label: 'Dashboard', icon: LayoutDashboard },
-      { label: 'Monitoramento & Logs', icon: Activity, badge: 'Live' },
-      { label: 'Odisseu AI', icon: Bot, badge: 'Copilot' },
-      { label: 'Conectores Hub', icon: Shield },
+      { label: 'Monitoramento & Logs', icon: Activity, badge: 'Live', adminOnly: true },
+      { label: 'Odisseu AI', icon: Bot, badge: 'Copilot', adminOnly: true },
+      { label: 'Conectores Hub', icon: Shield, adminOnly: true },
     ]
   },
   {
@@ -28,27 +28,27 @@ export const navSections: Array<{
     items: [
       { label: 'Docker', icon: Container },
       { label: 'Nginx', icon: Network },
-      { label: 'Tunnels', icon: Shield, badge: 'Zero Trust' },
-      { label: 'Storage', icon: HardDrive },
+      { label: 'Tunnels', icon: Shield, badge: 'Zero Trust', adminOnly: true },
+      { label: 'Storage', icon: HardDrive, adminOnly: true },
       { label: 'Terminal', icon: TerminalSquare },
-      { label: 'Cofre & Variáveis', icon: KeyRound },
+      { label: 'Cofre & Variáveis', icon: KeyRound, adminOnly: true },
     ]
   },
   {
     title: 'Deploys & Automação',
     items: [
-      { label: 'Deploy', icon: Rocket },
-      { label: 'Vercel Frontend', icon: VercelIcon },
-      { label: 'Render Backend', icon: RenderIcon },
-      { label: 'Robôs & Bots da VM', icon: Cpu },
-      { label: 'Migração Multi-Cloud', icon: ArrowLeftRight },
+      { label: 'Deploy', icon: Rocket, adminOnly: true },
+      { label: 'Vercel Frontend', icon: VercelIcon, adminOnly: true },
+      { label: 'Render Backend', icon: RenderIcon, adminOnly: true },
+      { label: 'Robôs & Bots da VM', icon: Cpu, adminOnly: true },
+      { label: 'Migração Multi-Cloud', icon: ArrowLeftRight, adminOnly: true },
     ]
   },
   {
     title: 'Administração',
     items: [
       { label: 'Recursos & VMs', icon: Layers3 },
-      { label: 'Aprovações & Usuários', icon: Users },
+      { label: 'Aprovações & Usuários', icon: Users, adminOnly: true },
       { label: 'Configurações', icon: Settings },
       { label: '🌟 Landing Page Oficial', icon: Globe2 },
       { label: 'Ajuda & Guia', icon: CircleHelp },
@@ -68,7 +68,8 @@ export function Sidebar() {
     setCurrentUser,
     server,
     containers,
-    pendingRequestsCount
+    pendingRequestsCount,
+    isAdminUser
   } = useWorkspace()
 
   if (!currentUser) return null
@@ -124,7 +125,7 @@ export function Sidebar() {
         </div>
 
         <div className="workspace">
-          <span className="workspace-avatar">{currentUser.name.charAt(0)}</span>
+          <span className="workspace-avatar">{(currentUser.name || currentUser.email || 'U').charAt(0)}</span>
           <div>
             <strong>{currentUser.name}</strong>
             <small>{currentUser.email}</small>
@@ -133,61 +134,65 @@ export function Sidebar() {
         </div>
 
         <nav className="nav-list" aria-label="Navegação principal">
-          {navSections.map((section) => (
-            <div key={section.title} className="nav-section">
-              <span className="nav-caption">{section.title}</span>
-              {section.items.map(({ label, icon: Icon, badge }) => {
-                const isApproval = label === 'Aprovações & Usuários'
-                const isVm = label === 'Recursos & VMs'
-                const isDashboard = label === 'Dashboard'
+          {navSections.map((section) => {
+            const visibleItems = section.items.filter(item => !item.adminOnly || isAdminUser)
+            if (visibleItems.length === 0) return null
+            return (
+              <div key={section.title} className="nav-section">
+                <span className="nav-caption">{section.title}</span>
+                {visibleItems.map(({ label, icon: Icon, badge }) => {
+                  const isApproval = label === 'Aprovações & Usuários'
+                  const isVm = label === 'Recursos & VMs'
+                  const isDashboard = label === 'Dashboard'
 
-                const isItemActive =
-                  active === label ||
-                  (isVm && active === 'Dashboard') ||
-                  (isDashboard && (active === 'Dashboard' || active === 'Recursos & VMs')) ||
-                  (isApproval && (active === 'Usuários & Aprovações' || active === 'Aprovações & Usuários'))
+                  const isItemActive =
+                    active === label ||
+                    (isVm && active === 'Dashboard') ||
+                    (isDashboard && (active === 'Dashboard' || active === 'Recursos & VMs')) ||
+                    (isApproval && (active === 'Usuários & Aprovações' || active === 'Aprovações & Usuários'))
 
-                return (
-                  <button 
-                    key={label} 
-                    title={`Abrir módulo ${label}`}
-                    onClick={() => {
-                      if (label === '🌟 Landing Page Oficial') {
-                        window.open('/landing', '_blank')
-                        return
-                      }
-                      if (isVm) {
-                        setActive('Dashboard')
-                      } else if (isApproval) {
-                        setActive('Usuários & Aprovações')
-                      } else {
-                        setActive(label)
-                      }
-                      setSidebarOpen(false)
-                    }} 
-                    className={`nav-item ${isItemActive ? 'active' : ''}`}
-                  >
-                    <Icon size={16} style={isApproval ? { color: '#20d6c7' } : undefined} />
-                    <span>{label}</span>
-                    {label === 'Docker' && server && containers.length > 0 && <span className="nav-badge">{containers.length}</span>}
-                    {isApproval && (
-                      <span 
-                        className="nav-badge" 
-                        style={{ 
-                          background: pendingRequestsCount > 0 ? '#f59e0b' : 'rgba(32, 214, 199, 0.2)', 
-                          color: pendingRequestsCount > 0 ? '#000' : '#20d6c7', 
-                          fontWeight: 800 
-                        }}
-                      >
-                        {pendingRequestsCount > 0 ? pendingRequestsCount : 'Admin'}
-                      </span>
-                    )}
-                    {!isApproval && label !== 'Docker' && badge && <span className="nav-badge">{badge}</span>}
-                  </button>
-                )
-              })}
-            </div>
-          ))}
+                  return (
+                    <button 
+                      key={label} 
+                      title={`Abrir módulo ${label}`}
+                      onClick={() => {
+                        if (label === '🌟 Landing Page Oficial') {
+                          window.open('/landing', '_blank')
+                          return
+                        }
+                        if (isVm) {
+                          setActive('Dashboard')
+                        } else if (isApproval) {
+                          setActive('Usuários & Aprovações')
+                        } else {
+                          setActive(label)
+                        }
+                        setSidebarOpen(false)
+                      }} 
+                      className={`nav-item ${isItemActive ? 'active' : ''}`}
+                    >
+                      <Icon size={16} style={isApproval ? { color: '#20d6c7' } : undefined} />
+                      <span>{label}</span>
+                      {label === 'Docker' && server && containers.length > 0 && <span className="nav-badge">{containers.length}</span>}
+                      {isApproval && (
+                        <span 
+                          className="nav-badge" 
+                          style={{ 
+                            background: pendingRequestsCount > 0 ? '#f59e0b' : 'rgba(32, 214, 199, 0.2)', 
+                            color: pendingRequestsCount > 0 ? '#000' : '#20d6c7', 
+                            fontWeight: 800 
+                          }}
+                        >
+                          {pendingRequestsCount > 0 ? pendingRequestsCount : 'Admin'}
+                        </span>
+                      )}
+                      {!isApproval && label !== 'Docker' && badge && <span className="nav-badge">{badge}</span>}
+                    </button>
+                  )
+                })}
+              </div>
+            )
+          })}
         </nav>
 
         <div className="sidebar-footer">
@@ -203,6 +208,7 @@ export function Sidebar() {
             className="nav-item logout-btn" 
             title="Fazer logout e encerrar a sessão segura" 
             onClick={() => {
+              setActive('Dashboard')
               setCurrentUser(null)
               localStorage.removeItem('cloudops_user')
               localStorage.removeItem('cloudops_token')

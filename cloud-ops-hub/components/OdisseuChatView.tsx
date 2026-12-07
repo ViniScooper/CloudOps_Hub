@@ -9,6 +9,8 @@ import {
   Layers, Lock, Database, Code, CheckSquare
 } from 'lucide-react'
 import { getApiUrl } from '../lib/api'
+import { getUserScopeId, isS23Node } from '../lib/nodeCapabilities'
+import { useWorkspace } from '../context/WorkspaceContext'
 
 interface Message {
   id: string
@@ -245,6 +247,9 @@ function formatTextSegments(str: string) {
 }
 
 export function OdisseuChatView({ server, doAction, onNavigate }: OdisseuChatViewProps) {
+  const { currentUser } = useWorkspace()
+  const userScope = getUserScopeId(currentUser)
+  const isS23 = isS23Node(server)
   const [provider, setProvider] = useState('groq')
   const [model, setModel] = useState('openai/gpt-oss-120b')
   const [apiKey, setApiKey] = useState('')
@@ -267,16 +272,16 @@ export function OdisseuChatView({ server, doAction, onNavigate }: OdisseuChatVie
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
-  // Carrega chaves e modelo salvos no localStorage
+  // Carrega chaves e modelo salvos no localStorage (escopo por usuário)
   useEffect(() => {
-    const savedProvider = localStorage.getItem('odisseu_provider') || 'groq'
+    const savedProvider = localStorage.getItem(`odisseu_provider_${userScope}`) || localStorage.getItem('odisseu_provider') || 'groq'
     setProvider(savedProvider)
 
     const curProv = PROVIDERS.find(p => p.id === savedProvider) || PROVIDERS[0]
-    const savedModel = localStorage.getItem(`odisseu_model_${savedProvider}`) || curProv.models[0].id
+    const savedModel = localStorage.getItem(`odisseu_model_${userScope}_${savedProvider}`) || localStorage.getItem(`odisseu_model_${savedProvider}`) || curProv.models[0].id
     setModel(savedModel)
 
-    const savedKey = localStorage.getItem(`odisseu_key_${savedProvider}`) || ''
+    const savedKey = localStorage.getItem(`odisseu_key_${userScope}_${savedProvider}`) || ''
     setApiKey(savedKey)
 
     if (savedKey) {
@@ -287,13 +292,13 @@ export function OdisseuChatView({ server, doAction, onNavigate }: OdisseuChatVie
       {
         id: 'msg-welcome',
         role: 'assistant',
-        content: `Olá! Eu sou o **Odisseu**, seu copiloto autônomo de DevOps e engenharia de nuvem.\n\n${server ? `Estou conectado à sua VM **${server.name}** (\`${server.ip}\`). Monitoro métricas de CPU/RAM, limites de memória, swap, containers Docker em execução e mapa de portas.` : 'Nenhum servidor conectado no momento. Conecte sua VM na nuvem para que eu possa inspecionar métricas, gerenciar containers e executar comandos com Zero Trust.'}\n\nEscolha um diagnóstico rápido abaixo ou digite sua pergunta ou comando:`,
+        content: `Olá! Eu sou o **Odisseu**, seu copiloto autônomo de DevOps e engenharia de nuvem.\n\n${server ? (isS23 ? `Estou conectado ao nó Edge **${server.name}** (\`${server.ip}:18022\`, Ubuntu ARM64 via Termux proot-distro). Este nó é isolado da Oracle Prod e não executa Docker/Nginx.` : `Estou conectado à sua VM **${server.name}** (\`${server.ip}\`). Monitoro métricas de CPU/RAM, limites de memória, swap, containers Docker em execução e mapa de portas.`) : 'Nenhum servidor conectado no momento. Conecte sua VM na nuvem para que eu possa inspecionar métricas, gerenciar containers e executar comandos com Zero Trust.'}\n\nEscolha um diagnóstico rápido abaixo ou digite sua pergunta ou comando:`,
         timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
       }
     ])
 
     loadKnowledgeStats()
-  }, [server])
+  }, [server?.id, server?.ip, userScope, isS23])
 
   // Auto-scroll suave
   useEffect(() => {
@@ -303,13 +308,13 @@ export function OdisseuChatView({ server, doAction, onNavigate }: OdisseuChatVie
   // Troca de provedor
   const handleProviderChange = (newProvider: string) => {
     setProvider(newProvider)
-    localStorage.setItem('odisseu_provider', newProvider)
+    localStorage.setItem(`odisseu_provider_${userScope}`, newProvider)
     const curProv = PROVIDERS.find(p => p.id === newProvider) || PROVIDERS[0]
     const defaultModel = curProv.models[0].id
     setModel(defaultModel)
-    localStorage.setItem(`odisseu_model_${newProvider}`, defaultModel)
+    localStorage.setItem(`odisseu_model_${userScope}_${newProvider}`, defaultModel)
 
-    const savedKey = localStorage.getItem(`odisseu_key_${newProvider}`) || ''
+    const savedKey = localStorage.getItem(`odisseu_key_${userScope}_${newProvider}`) || ''
     setApiKey(savedKey)
     setKeyStatus(savedKey ? 'valid' : 'idle')
     setKeyError('')
@@ -318,7 +323,7 @@ export function OdisseuChatView({ server, doAction, onNavigate }: OdisseuChatVie
   // Troca de modelo
   const handleModelChange = (newModel: string) => {
     setModel(newModel)
-    localStorage.setItem(`odisseu_model_${provider}`, newModel)
+    localStorage.setItem(`odisseu_model_${userScope}_${provider}`, newModel)
   }
 
   // Helper de requisição ao backend
@@ -331,7 +336,7 @@ export function OdisseuChatView({ server, doAction, onNavigate }: OdisseuChatVie
     try {
       const res = await fetchBackend('/api/odisseu/knowledge')
       if (res && res.ok) {
-        const data = await res.json()
+        const data = await res.json().catch(() => ({}))
         if (data.success) {
           setKnowledgeStats(data)
         }
@@ -346,16 +351,16 @@ export function OdisseuChatView({ server, doAction, onNavigate }: OdisseuChatVie
     try {
       setReindexingKnowledge(true)
       const res = await fetchBackend('/api/odisseu/knowledge/reindex', { method: 'POST' })
-      if (res && res.ok) {
-        const data = await res.json()
-        if (data.success) {
-          setKnowledgeStats(data)
-          setReindexSuccess(true)
-          setTimeout(() => setReindexSuccess(false), 3500)
-        }
+      const data = await res.json().catch(() => ({}))
+      if (res && res.ok && data.success) {
+        setKnowledgeStats(data)
+        setReindexSuccess(true)
+        setTimeout(() => setReindexSuccess(false), 3500)
+      } else {
+        doAction(`Erro ao reindexar RAG: ${data.error || `HTTP ${res?.status || 500}`}`)
       }
     } catch (e: any) {
-      console.error('Erro ao reindexar RAG:', e.message)
+      doAction(`Erro ao reindexar RAG: ${e.message}`)
     } finally {
       setReindexingKnowledge(false)
     }
@@ -371,9 +376,9 @@ export function OdisseuChatView({ server, doAction, onNavigate }: OdisseuChatVie
 
     setKeyStatus('testing')
     setKeyError('')
-    localStorage.setItem(`odisseu_key_${provider}`, apiKey.trim())
-    localStorage.setItem('odisseu_provider', provider)
-    localStorage.setItem(`odisseu_model_${provider}`, model)
+    localStorage.setItem(`odisseu_key_${userScope}_${provider}`, apiKey.trim())
+    localStorage.setItem(`odisseu_provider_${userScope}`, provider)
+    localStorage.setItem(`odisseu_model_${userScope}_${provider}`, model)
 
     try {
       const res = await fetchBackend('/api/odisseu/test-key', {
@@ -386,15 +391,15 @@ export function OdisseuChatView({ server, doAction, onNavigate }: OdisseuChatVie
         })
       })
 
-      const data = await res.json()
-      if (data.valid) {
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.valid) {
         setKeyStatus('valid')
         if (data.rateLimit) setRateLimit(data.rateLimit)
-        doAction(`Conexão com ${data.provider} validada com sucesso!`)
+        doAction(`Conexão com ${data.provider || provider} validada com sucesso!`)
         setTimeout(() => setConfigOpen(false), 900)
       } else {
         setKeyStatus('invalid')
-        setKeyError(data.error || 'Chave rejeitada pela API.')
+        setKeyError(data.error || `Chave rejeitada pela API (HTTP ${res.status}).`)
       }
     } catch (e: any) {
       setKeyStatus('invalid')
@@ -432,12 +437,29 @@ export function OdisseuChatView({ server, doAction, onNavigate }: OdisseuChatVie
           apiKey: apiKey.trim(),
           model,
           serverConnected: !!server,
+          serverId: server?.id || '',
           serverName: server?.name || '',
           serverIp: server?.ip || ''
         })
       })
 
-      const data = await res.json()
+      const data = await res.json().catch(() => ({}))
+
+      if (!res.ok) {
+        if (data.needsKey) {
+          setConfigOpen(true)
+          setKeyStatus('invalid')
+          setKeyError(data.error || `Erro HTTP ${res.status}`)
+        }
+        const errMsg: Message = {
+          id: `err-${Date.now()}`,
+          role: 'assistant',
+          content: `❌ **Erro retornado (${res.status}):** ${data.error || 'Falha ao consultar Odisseu.'}`,
+          timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+        }
+        setMessages(prev => [...prev, errMsg])
+        return
+      }
 
       if (data.needsKey) {
         setConfigOpen(true)
@@ -750,36 +772,68 @@ export function OdisseuChatView({ server, doAction, onNavigate }: OdisseuChatVie
               gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))',
               gap: '12px'
             }}>
-              {[
-                {
-                  icon: Cpu,
-                  color: '#20d6c7',
-                  title: 'Diagnóstico de RAM & Swap',
-                  desc: 'Verifica se a VM está perto do teto de 956 MB e se a swap está saudável.',
-                  prompt: 'Como está a memória RAM física (956 MB), uso de swap e disco NVMe da VM agora?'
-                },
-                {
-                  icon: Container,
-                  color: '#f87171',
-                  title: 'Auditoria de Containers Docker',
-                  desc: 'Inspeciona containers ativos, identifica status unhealthy e analisa logs.',
-                  prompt: 'Audite todos os containers Docker em execução na VM e informe se há erros ou falhas.'
-                },
-                {
-                  icon: Zap,
-                  color: '#fbbf24',
-                  title: 'Deploy Zero-Touch via PM2',
-                  desc: 'Clona um repositório Git e inicia a API na primeira porta livre sem estourar a RAM.',
-                  prompt: 'Quero subir uma nova API Node a partir de um repositório Git via PM2 na porta 3004. Como você faz isso?'
-                },
-                {
-                  icon: Globe,
-                  color: '#38bdf8',
-                  title: 'Configurar Proxy Reverso Nginx',
-                  desc: 'Cria o bloco de host no Nginx e aponta subdomínio com terminação SSL.',
-                  prompt: 'Gere a configuração do Nginx para apontar o subdomínio api.meudominio.com.br para a porta 3004.'
-                }
-              ].map((card, i) => (
+              {(isS23
+                ? [
+                    {
+                      icon: Cpu,
+                      color: '#20d6c7',
+                      title: 'Diagnóstico ARM64 & RAM (S23 FE)',
+                      desc: 'Verifica memória, armazenamento e uptime no nó Edge via túnel reverso :18022.',
+                      prompt: 'Verifique uso de RAM, armazenamento e uptime no nó Edge s23fe-homelab (127.0.0.1:18022).'
+                    },
+                    {
+                      icon: Terminal,
+                      color: '#10b981',
+                      title: 'Processos Ubuntu proot-distro',
+                      desc: 'Lista processos ativos no ambiente Termux Ubuntu ARM64 sem Docker.',
+                      prompt: 'Quais processos e serviços nativos estão ativos no s23fe-homelab?'
+                    },
+                    {
+                      icon: Shield,
+                      color: '#fbbf24',
+                      title: 'Status do Túnel Reverso (:18022)',
+                      desc: 'Valida portas de escuta locais (:18022 SSH / :18080 HTTP) no aparelho.',
+                      prompt: 'Como verificar a estabilidade do túnel SSH reverso na porta 18022 do s23fe-homelab?'
+                    },
+                    {
+                      icon: Globe,
+                      color: '#38bdf8',
+                      title: 'Boas Práticas Edge ARM64',
+                      desc: 'Sugestões de automação leve em Node/Python dentro do proot-distro.',
+                      prompt: 'Quais boas práticas devo seguir para rodar scripts Node.js ou Python no Ubuntu ARM64 do S23 FE?'
+                    }
+                  ]
+                : [
+                    {
+                      icon: Cpu,
+                      color: '#20d6c7',
+                      title: 'Diagnóstico de RAM & Swap',
+                      desc: 'Verifica se a VM está perto do teto de 956 MB e se a swap está saudável.',
+                      prompt: 'Como está a memória RAM física (956 MB), uso de swap e disco NVMe da VM agora?'
+                    },
+                    {
+                      icon: Container,
+                      color: '#f87171',
+                      title: 'Auditoria de Containers Docker',
+                      desc: 'Inspeciona containers ativos, identifica status unhealthy e analisa logs.',
+                      prompt: 'Audite todos os containers Docker em execução na VM e informe se há erros ou falhas.'
+                    },
+                    {
+                      icon: Zap,
+                      color: '#fbbf24',
+                      title: 'Deploy Zero-Touch via PM2',
+                      desc: 'Clona um repositório Git e inicia a API na primeira porta livre sem estourar a RAM.',
+                      prompt: 'Quero subir uma nova API Node a partir de um repositório Git via PM2 na porta 3004. Como você faz isso?'
+                    },
+                    {
+                      icon: Globe,
+                      color: '#38bdf8',
+                      title: 'Configurar Proxy Reverso Nginx',
+                      desc: 'Cria o bloco de host no Nginx e aponta subdomínio com terminação SSL.',
+                      prompt: 'Gere a configuração do Nginx para apontar o subdomínio api.meudominio.com.br para a porta 3004.'
+                    }
+                  ]
+              ).map((card, i) => (
                 <div
                   key={i}
                   onClick={() => handleSendMessage(card.prompt)}
@@ -1076,12 +1130,20 @@ export function OdisseuChatView({ server, doAction, onNavigate }: OdisseuChatVie
           overflowX: 'auto',
           whiteSpace: 'nowrap'
         }}>
-          {[
-            { label: '📊 Checar RAM e Swap', prompt: 'Como está a memória RAM e uso de swap da VM agora?' },
-            { label: '🐳 Listar Containers', prompt: 'Liste os containers ativos e mostre o status de saúde.' },
-            { label: '🔒 Mapa de Portas', prompt: 'Quais portas estão abertas e escutando conexões na VM?' },
-            { label: '⚙️ PM2 Status', prompt: 'Quais serviços estão rodando no PM2 da máquina?' }
-          ].map((chip, idx) => (
+          {(isS23
+            ? [
+                { label: '📊 Checar RAM ARM64', prompt: 'Como está o uso de memória RAM e armazenamento no s23fe-homelab?' },
+                { label: '🔌 Túnel :18022/:18080', prompt: 'Verifique o status do túnel reverso SSH :18022 e HTTP :18080 no s23fe-homelab.' },
+                { label: '🐧 Info do Sistema', prompt: 'Execute diagnóstico de sistema (uname -a e uptime) no s23fe-homelab.' },
+                { label: '⚙️ Processos Ativos', prompt: 'Quais processos estão rodando no Ubuntu ARM64 do s23fe-homelab?' }
+              ]
+            : [
+                { label: '📊 Checar RAM e Swap', prompt: 'Como está a memória RAM e uso de swap da VM agora?' },
+                { label: '🐳 Listar Containers', prompt: 'Liste os containers ativos e mostre o status de saúde.' },
+                { label: '🔒 Mapa de Portas', prompt: 'Quais portas estão abertas e escutando conexões na VM?' },
+                { label: '⚙️ PM2 Status', prompt: 'Quais serviços estão rodando no PM2 da máquina?' }
+              ]
+          ).map((chip, idx) => (
             <button
               key={idx}
               onClick={() => handleSendMessage(chip.prompt)}

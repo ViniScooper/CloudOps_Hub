@@ -44,12 +44,20 @@ class RagKnowledgeBase {
     this.documentFiles = [];
     this.lastIndexedAt = null;
     this.totalChars = 0;
-    this.init();
+    this._indexed = false;
+  }
+
+  ensureIndexed() {
+    if (!this._indexed) {
+      this.indexDocuments();
+      this._indexed = true;
+    }
   }
 
   // Inicializa e indexa as documentações
   init() {
     this.indexDocuments();
+    this._indexed = true;
   }
 
   // Tokeniza e normaliza palavras
@@ -165,6 +173,7 @@ class RagKnowledgeBase {
 
   // Busca e rankeamento dos chunks mais relevantes (BM25 simplificado com Boost)
   search(query = '', topK = 3) {
+    this.ensureIndexed();
     if (!query || this.chunks.length === 0) return [];
 
     const queryTokens = this.tokenize(query);
@@ -253,6 +262,7 @@ class RagKnowledgeBase {
 
   // Estatísticas completas para monitoramento e API
   getKnowledgeStats() {
+    this.ensureIndexed();
     return {
       totalDocuments: this.documentFiles.length,
       documents: this.documentFiles,
@@ -276,6 +286,7 @@ class RagKnowledgeBase {
   // Força re-indexação a quente
   reindex() {
     this.indexDocuments();
+    this._indexed = true;
     return this.getKnowledgeStats();
   }
 }

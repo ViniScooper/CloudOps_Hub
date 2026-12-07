@@ -27,6 +27,7 @@ import {
   Box
 } from 'lucide-react'
 import { getApiUrl } from '../lib/api'
+import { getNodeProfile, isMicroNode, isS23Node, nodeHasCapability } from '../lib/nodeCapabilities'
 
 // Projetos de Produção Padrão (Oracle Cloud Always Free)
 export const BOTECO_PROJECTS = [
@@ -149,7 +150,9 @@ export const BOTECO_PROJECTS = [
 export const CLOUD_PROJECTS = BOTECO_PROJECTS
 
 export function MigrationWorkspaceView({ doAction, server }: { doAction: (msg: string) => void, server?: any }) {
-  const isCleanVm = server?.name === 'cloudops-micro-02' || server?.ip === '137.131.187.54'
+  const isS23 = isS23Node(server)
+  const isCleanVm = isMicroNode(server) || !nodeHasCapability(server, 'migration')
+  const nodeProfile = getNodeProfile(server)
 
   // Projetos dinâmicos detectados na VM de origem
   const [cloudProjects, setCloudProjects] = useState<any[]>([])
@@ -191,11 +194,12 @@ export function MigrationWorkspaceView({ doAction, server }: { doAction: (msg: s
   const [terraformCode, setTerraformCode] = useState('')
 
   const fetchTargets = async () => {
+    if (isS23) return
     try {
       setLoadingTargets(true)
       const res = await fetch(getApiUrl('/api/migration/targets'))
-      const data = await res.json()
-      if (data.targets && Array.isArray(data.targets)) {
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.targets && Array.isArray(data.targets)) {
         setRegisteredTargets(data.targets)
       }
     } catch (e: any) {
@@ -246,7 +250,7 @@ export function MigrationWorkspaceView({ doAction, server }: { doAction: (msg: s
   }
 
   const fetchEstimate = (projId: string) => {
-    if (!projId) {
+    if (!projId || isS23) {
       setEstimate(null)
       return
     }
@@ -257,9 +261,16 @@ export function MigrationWorkspaceView({ doAction, server }: { doAction: (msg: s
   }
 
   useEffect(() => {
+    if (isS23) {
+      setLoadingProjects(false)
+      setLoadingTargets(false)
+      setCloudProjects([])
+      setRegisteredTargets([])
+      return
+    }
     fetchTargets()
     fetchProjects()
-  }, [server])
+  }, [server?.id, isS23])
 
   useEffect(() => {
     if (selectedProjectId) {
@@ -357,13 +368,18 @@ export function MigrationWorkspaceView({ doAction, server }: { doAction: (msg: s
   }
 
   const handleGenerateTerraform = async () => {
+    if (isS23) return
     try {
       const res = await fetch(getApiUrl('/api/migration/generate-terraform'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ host: targetHost, provider: targetProvider.toLowerCase(), project: selectedProjectId })
       })
-      const data = await res.json()
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        doAction(`Erro ao gerar Terraform: ${data.error || `HTTP ${res.status}`}`)
+        return
+      }
       setTerraformCode(data.code || '')
       setShowTerraformModal(true)
     } catch (err: any) {
@@ -372,6 +388,10 @@ export function MigrationWorkspaceView({ doAction, server }: { doAction: (msg: s
   }
 
   const handleStartMigration = async () => {
+    if (isS23) {
+      doAction('Migração Multi-Cloud não suportada no nó Edge S23 FE.')
+      return
+    }
     if (!currentProject) {
       alert('Nenhum projeto selecionado para migração. Publique um projeto ou conecte sua VM primeiro.')
       return
@@ -464,6 +484,20 @@ export function MigrationWorkspaceView({ doAction, server }: { doAction: (msg: s
     { label: '6. Validação de Saúde (200 OK)', desc: 'Testa endpoints e conclui migração' }
   ]
 
+  if (isS23) {
+    return (
+      <div className="panel" style={{ padding: '48px 24px', textAlign: 'center', borderColor: 'rgba(16, 185, 129, 0.25)', background: 'linear-gradient(145deg, #0d1815, #080c0e)' }}>
+        <div style={{ width: '56px', height: '56px', borderRadius: '50%', background: 'rgba(16, 185, 129, 0.1)', display: 'grid', placeItems: 'center', margin: '0 auto 16px', color: '#10b981' }}>
+          <Server size={28} />
+        </div>
+        <h3 style={{ margin: '0 0 8px', fontSize: '18px', color: '#edf4f2' }}>Galaxy S23 FE — Nó Edge Isolado</h3>
+        <p style={{ margin: '0 auto', fontSize: '13px', color: '#8fa4a8', maxWidth: '520px', lineHeight: 1.6 }}>
+          A migração Multi-Cloud (MySQL, OCI Buckets, Terraform e containers da Oracle Prod) não se aplica ao dispositivo Edge <b>s23fe-homelab</b> (`127.0.0.1:18022`). Selecione a instância <b>instance-bytedata</b> para gerenciar migrações.
+        </p>
+      </div>
+    )
+  }
+
   return (
     <div className="section-space" style={{ display: 'flex', flexDirection: 'column', gap: '28px', maxWidth: '1400px', margin: '0 auto', width: '100%' }}>
       {/* 1. CABEÇALHO COM VISUAL MODERNO E AREJADO */}
@@ -555,7 +589,7 @@ export function MigrationWorkspaceView({ doAction, server }: { doAction: (msg: s
                 {server?.name || (vmConnected ? 'instance-bytedata' : 'Nuvem de Origem (Produção)')}
               </h3>
               <span style={{ fontSize: '12px', color: '#9ca3af', fontFamily: 'monospace' }}>
-                {server ? `${server.ip} (Zero Trust SSH:22)` : (vmConnected ? '137.131.185.243 (Zero Trust SSH:22)' : 'Nenhuma VM vinculada')}
+                {server ? `${server.ip} (Zero Trust SSH:${nodeProfile.sshPort})` : (vmConnected ? '137.131.185.243 (Zero Trust SSH:22)' : 'Nenhuma VM vinculada')}
               </span>
             </div>
           </div>

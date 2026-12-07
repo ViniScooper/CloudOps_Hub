@@ -1,12 +1,12 @@
-require('dotenv').config();
-const fastify = require('fastify')({ logger: true, trustProxy: true });
+if (!process.env.SKIP_DOTENV) {
+  require('dotenv').config();
+}
+
+const Fastify = require('fastify');
 const cors = require('@fastify/cors');
 const rateLimit = require('@fastify/rate-limit');
 const websocket = require('@fastify/websocket');
 
-// Serviços de Inicialização
-const cronService = require('./cronService');
-const watchdogService = require('./watchdogService');
 const { authGuard, securityHeaders } = require('./authGuard');
 
 // Módulos de Rotas
@@ -20,14 +20,19 @@ const telemetryRoutes = require('./routes/telemetryRoutes');
 const integrationsRoutes = require('./routes/integrationsRoutes');
 const securityRoutes = require('./routes/securityRoutes');
 
-async function buildServer() {
+async function buildServer(opts = {}) {
+  const fastify = Fastify({
+    logger: opts.logger !== undefined ? opts.logger : process.env.NODE_ENV !== 'test',
+    trustProxy: true
+  });
+
   // 1. CORS restrito: origens permitidas via CORS_ORIGINS (separadas por vírgula) + localhost em dev
   const defaultOrigins = 'https://cloudops-hub-dun.vercel.app,https://cloudopshub.com.br,https://www.cloudopshub.com.br';
   const allowedOrigins = (process.env.CORS_ORIGINS ? `${process.env.CORS_ORIGINS},${defaultOrigins}` : defaultOrigins)
-    .split(',').map(s => s.trim()).filter(Boolean);
+    .split(',').map((s) => s.trim()).filter(Boolean);
+
   await fastify.register(cors, {
     origin: (origin, cb) => {
-      // Sem Origin (curl, server-to-server, health checks) é permitido
       if (!origin) return cb(null, true);
       const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
       if (allowedOrigins.includes(origin) || isLocal) return cb(null, true);
@@ -36,20 +41,19 @@ async function buildServer() {
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS']
   });
 
-  // 2. Rate Limiting Global (120 reqs/min por IP)
+  // 2. Rate Limiting Global
   await fastify.register(rateLimit, {
-    max: 120,
+    max: opts.rateLimitMax || 120,
     timeWindow: '1 minute',
-    allowList: ['127.0.0.1', 'localhost']
+    allowList: opts.rateLimitAllowList !== undefined ? opts.rateLimitAllowList : ['127.0.0.1', 'localhost']
   });
 
   // 3. WebSockets em Tempo Real (Logs de Docker e Terminal)
   await fastify.register(websocket, {
-    options: { maxPayload: 1048576 } // 1MB payload
+    options: { maxPayload: 1048576 }
   });
 
-  // 3.1 Guarda global de autenticação/autorização (deny-by-default) e headers de segurança.
-  // Deve ser registrada ANTES das rotas para que o hook valha para todas elas.
+  // 3.1 Guarda global de autenticação/autorização (deny-by-default) e headers de segurança
   fastify.addHook('preHandler', authGuard);
   fastify.addHook('onSend', securityHeaders);
 
@@ -76,26 +80,38 @@ async function buildServer() {
 }
 
 const start = async () => {
+  let app = null;
   try {
-    const app = await buildServer();
+    app = await buildServer();
 
-    // Inicia agendador de Cron / Anti-Sleep
-    cronService.initCronScheduler();
-
-    // Inicia Watchdog de Monitoramento Proativo de RAM e Containers com Auto-Healing (a cada 3 min)
-    watchdogService.startWatchdog(3);
-
-    // Inicia Coletor de Métricas Históricas no Oracle ATP (a cada 10 min)
+    const cronService = require('./cronService');
+    const watchdogService = require('./watchdogService');
     const oracleMetricsService = require('./oracleMetricsService');
+    const cloudflareService = require('./cloudflareService');
+    const db = require('./db');
+
+    cronService.initCronScheduler();
+    watchdogService.startWatchdog(3);
     oracleMetricsService.startMetricsCollector(10);
+    cloudflareService.initWatchdog();
+    db.startKeepAlive();
 
     const port = process.env.PORT || 3005;
     await app.listen({ port: Number(port), host: '0.0.0.0' });
     console.log(`🚀 [CloudOps Hub] Backend Modular & Seguro ativo na porta ${port}`);
+    return app;
   } catch (err) {
-    fastify.log.error(err);
+    if (app && app.log) {
+      app.log.error(err);
+    } else {
+      console.error(err);
+    }
     process.exit(1);
   }
 };
 
-start();
+if (require.main === module) {
+  start();
+}
+
+module.exports = { buildServer, start };

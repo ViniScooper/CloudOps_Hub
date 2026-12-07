@@ -1,37 +1,39 @@
 const fs = require('fs');
 const path = require('path');
 const deployService = require('./deployService');
+const { writeJsonAtomic } = require('./storageHelper');
+const { assertSafeDomain, assertSafePort, assertSafeServiceName, shellQuote } = require('./security');
 
-const DOMAINS_FILE = path.join(__dirname, '..', 'database', 'cloudflare_domains.json');
+function getDomainsFile() {
+  const baseDir = process.env.CLOUDOPS_DATA_DIR || path.join(__dirname, '..', 'database');
+  return path.join(baseDir, 'cloudflare_domains.json');
+}
 
-// Garante que o arquivo de domínios exista com os valores padrão
 function loadDomains() {
+  const domainsFile = getDomainsFile();
   try {
-    if (fs.existsSync(DOMAINS_FILE)) {
-      const content = fs.readFileSync(DOMAINS_FILE, 'utf8');
-      return JSON.parse(content);
+    if (fs.existsSync(domainsFile)) {
+      const content = fs.readFileSync(domainsFile, 'utf8');
+      const parsed = JSON.parse(content);
+      return Array.isArray(parsed) ? parsed : [];
     }
   } catch (err) {
     console.error('Erro ao ler cloudflare_domains.json:', err.message);
   }
 
-  // Padrão inicial limpo
   const defaultDomains = [];
-
   saveDomains(defaultDomains);
   return defaultDomains;
 }
 
 function saveDomains(domains) {
   try {
-    const { writeJsonAtomic } = require('./storageHelper');
-    writeJsonAtomic(DOMAINS_FILE, domains);
+    writeJsonAtomic(getDomainsFile(), domains);
   } catch (err) {
     console.error('Erro ao salvar cloudflare_domains.json:', err.message);
   }
 }
 
-// Histórico de auto-cura do Watchdog
 let watchdogHistory = [
   {
     time: new Date().toLocaleTimeString('pt-BR'),
@@ -40,25 +42,28 @@ let watchdogHistory = [
   }
 ];
 
-// Status em memória
 let lastKnownUrl = '';
 let lastTunnelStatus = 'Offline';
 let lastCheckedAt = new Date().toISOString();
+let cfWatchdogInterval = null;
 
-// Obtém status real do túnel na VM
 async function getTunnelStatus() {
   lastCheckedAt = new Date().toISOString();
   try {
-    // Procura container de túnel dinamicamente
     const findRes = await deployService.runRemoteSsh('docker ps -a --filter "name=tunnel" --format "{{.Names}}" | head -n 1');
-    const containerName = (findRes.stdout || '').trim();
+    const rawName = (findRes.stdout || '').trim();
+    let containerName = '';
+    if (rawName) {
+      containerName = assertSafeServiceName(rawName);
+    }
 
     let isRunning = false;
     let startedAt = '';
 
     if (containerName) {
+      const qContainer = shellQuote(containerName);
       const inspectRes = await deployService.runRemoteSsh(
-        `docker inspect ${containerName} --format "{{.State.Status}} | {{.State.StartedAt}}" 2>/dev/null || echo "not_found"`
+        `docker inspect ${qContainer} --format "{{.State.Status}} | {{.State.StartedAt}}" 2>/dev/null || echo "not_found"`
       );
       const out = (inspectRes.stdout || '').trim();
 
@@ -72,8 +77,7 @@ async function getTunnelStatus() {
         lastTunnelStatus = 'Offline';
       }
 
-      // Busca última URL do trycloudflare nos logs ao vivo
-      const logsRes = await deployService.runRemoteSsh(`docker logs --tail 40 ${containerName} 2>&1 || echo ""`);
+      const logsRes = await deployService.runRemoteSsh(`docker logs --tail 40 ${qContainer} 2>&1 || echo ""`);
       const logsText = logsRes.stdout || logsRes.stderr || '';
       const matchUrl = logsText.match(/https:\/\/[a-zA-Z0-9-]+\.trycloudflare\.com/);
       if (matchUrl) {
@@ -109,17 +113,12 @@ async function getTunnelStatus() {
   }
 }
 
-// Regenera o túnel / Reinicia e captura nova URL
 async function regenerateTunnel() {
   const timestamp = new Date().toLocaleTimeString('pt-BR');
   try {
-    // 1. Reinicia o container do cloudflared na VM
     const restartRes = await deployService.runRemoteSsh('docker restart boteco_tunnel');
-    
-    // 2. Aguarda 3.5 segundos para o cloudflared estabelecer o handshake na rede Anycast
-    await new Promise(resolve => setTimeout(resolve, 3500));
+    await new Promise((resolve) => setTimeout(resolve, 3500));
 
-    // 3. Lê os logs para capturar a nova URL gerada
     const logsRes = await deployService.runRemoteSsh('docker logs --tail 30 boteco_tunnel 2>&1');
     const logsText = logsRes.stdout || logsRes.stderr || '';
     const matchUrl = logsText.match(/https:\/\/[a-zA-Z0-9-]+\.trycloudflare\.com/);
@@ -150,23 +149,18 @@ async function regenerateTunnel() {
   }
 }
 
-// Mapeia ou substitui um domínio
 async function mapOrReplaceDomain({ domain, port = '3002', type = 'Túnel Cloudflare', ssl = "Let's Encrypt / Cloudflare SSL" }) {
-  if (!domain) {
-    throw new Error('Nome de domínio é obrigatório.');
-  }
-
-  const cleanDomain = domain.trim().toLowerCase();
+  const cleanDomain = assertSafeDomain(domain);
+  const safePort = assertSafePort(port);
   const domains = loadDomains();
 
-  // Verifica se já existe
-  const existingIdx = domains.findIndex(d => d.domain === cleanDomain);
+  const existingIdx = domains.findIndex((d) => d.domain === cleanDomain);
 
   const domainEntry = {
     id: existingIdx >= 0 ? domains[existingIdx].id : `dom-${Date.now()}`,
     domain: cleanDomain,
-    target: `VM Oracle :${port}`,
-    port: String(port),
+    target: `VM Oracle :${safePort}`,
+    port: String(safePort),
     type: type || 'Túnel Cloudflare (Zero Trust)',
     status: 'Ativo & Conectado',
     ssl: ssl || 'Cloudflare Full SSL',
@@ -181,15 +175,14 @@ async function mapOrReplaceDomain({ domain, port = '3002', type = 'Túnel Cloudf
 
   saveDomains(domains);
 
-  // Aplica também no Nginx da VM se for rota Nginx
   try {
-    if (type.includes('Nginx')) {
+    if (String(type || '').includes('Nginx')) {
       const config = `
 server {
     listen 80;
     server_name ${cleanDomain};
     location / {
-        proxy_pass http://127.0.0.1:${port};
+        proxy_pass http://127.0.0.1:${safePort};
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection 'upgrade';
@@ -197,7 +190,10 @@ server {
         proxy_cache_bypass $http_upgrade;
     }
 }`.trim();
-      await deployService.runRemoteSsh(`echo '${config}' | sudo tee /etc/nginx/conf.d/${cleanDomain}.conf && sudo docker restart nginx-manager-nginx-1 || true`);
+      const b64 = Buffer.from(config, 'utf8').toString('base64');
+      await deployService.runRemoteSsh(
+        `printf '%s' ${shellQuote(b64)} | base64 -d | sudo tee ${shellQuote(`/etc/nginx/conf.d/${cleanDomain}.conf`)} >/dev/null && sudo docker restart nginx-manager-nginx-1 || true`
+      );
     }
   } catch (e) {
     console.warn('Aviso ao aplicar Nginx:', e.message);
@@ -206,29 +202,37 @@ server {
   const timestamp = new Date().toLocaleTimeString('pt-BR');
   watchdogHistory.push({
     time: timestamp,
-    event: `🌐 Domínio "${cleanDomain}" mapeado para a porta :${port} com sucesso.`,
+    event: `🌐 Domínio "${cleanDomain}" mapeado para a porta :${safePort} com sucesso.`,
     type: 'success'
   });
 
   return {
     success: true,
-    message: `Domínio ${cleanDomain} configurado e apontado para a porta :${port}!`,
+    message: `Domínio ${cleanDomain} configurado e apontado para a porta :${safePort}!`,
     domain: domainEntry,
     domains
   };
 }
 
-// Remove um domínio
 function removeDomain(domainId) {
+  if (!domainId || typeof domainId !== 'string') {
+    const err = new Error('Domínio ou ID inválido.');
+    err.statusCode = 400;
+    throw err;
+  }
+  const target = domainId.trim().toLowerCase();
   const domains = loadDomains();
-  const filtered = domains.filter(d => d.id !== domainId && d.domain !== domainId);
-  saveDomains(filtered);
-  return { success: true, domains: filtered };
+  const filtered = domains.filter((d) => String(d.id || '').toLowerCase() !== target && String(d.domain || '').toLowerCase() !== target);
+  const removed = filtered.length < domains.length;
+  if (removed) {
+    saveDomains(filtered);
+  }
+  return { success: true, removed, domains: filtered };
 }
 
-// Watchdog de Auto-Cura: Executa verificação a cada 60s em segundo plano
 function initWatchdog() {
-  setInterval(async () => {
+  if (cfWatchdogInterval) return;
+  cfWatchdogInterval = setInterval(async () => {
     try {
       const inspectRes = await deployService.runRemoteSsh('docker inspect boteco_tunnel --format "{{.State.Status}}" 2>/dev/null || echo "offline"');
       const status = (inspectRes.stdout || '').trim();
@@ -236,23 +240,28 @@ function initWatchdog() {
       if (status !== 'running') {
         const time = new Date().toLocaleTimeString('pt-BR');
         console.log(`[Watchdog] ⚠️ Túnel boteco_tunnel offline (${status}). Iniciando auto-cura...`);
-        
+
         await deployService.runRemoteSsh('docker restart boteco_tunnel');
-        
+
         watchdogHistory.push({
           time,
           event: `⚠️ [Auto-Cura Watchdog] Túnel Cloudflare estava ${status} e foi reiniciado automaticamente com sucesso.`,
           type: 'warning'
         });
       }
-    } catch (err) {
+    } catch {
       // Falha silenciosa de rede temporária
     }
   }, 60000);
+  if (cfWatchdogInterval.unref) cfWatchdogInterval.unref();
 }
 
-// Inicializa o watchdog
-initWatchdog();
+function stopWatchdog() {
+  if (cfWatchdogInterval) {
+    clearInterval(cfWatchdogInterval);
+    cfWatchdogInterval = null;
+  }
+}
 
 module.exports = {
   getTunnelStatus,
@@ -260,5 +269,7 @@ module.exports = {
   mapOrReplaceDomain,
   removeDomain,
   loadDomains,
-  saveDomains
+  saveDomains,
+  initWatchdog,
+  stopWatchdog
 };

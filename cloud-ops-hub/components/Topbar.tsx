@@ -3,6 +3,7 @@
 import React from 'react'
 import { Check, ChevronDown, CircleHelp, Plus, Server, Settings } from 'lucide-react'
 import { useWorkspace } from '../context/WorkspaceContext'
+import { isS23Node } from '../lib/nodeCapabilities'
 
 export function Topbar() {
   const {
@@ -65,12 +66,12 @@ export function Topbar() {
                   fontWeight: 800, 
                   lineHeight: '13px',
                   letterSpacing: '0.4px',
-                  background: server.provider?.toLowerCase().includes('aws') ? '#f4b942' : 'linear-gradient(135deg, #ef9b55, #c25f39)', 
+                  background: isS23Node(server) ? 'linear-gradient(135deg, #10b981, #059669)' : server.provider?.toLowerCase().includes('aws') ? '#f4b942' : 'linear-gradient(135deg, #ef9b55, #c25f39)', 
                   color: '#fff',
                   flexShrink: 0
                 }}
               >
-                {server.provider?.toLowerCase().includes('aws') ? 'AWS' : 'OCI'}
+                {isS23Node(server) ? 'EDGE' : server.provider?.toLowerCase().includes('aws') ? 'AWS' : 'OCI'}
               </span>
 
               <div style={{ position: 'relative', display: 'flex', width: '7px', height: '7px', flexShrink: 0 }}>
@@ -206,7 +207,9 @@ export function Topbar() {
                         width: '100%'
                       }}
                     >
-                      <span className={`provider-mark small ${item.color || 'oracle'}`}>OC</span>
+                      <span className={`provider-mark small ${item.color || 'oracle'}`}>
+                        {isS23Node(item) ? 'EDGE' : item.provider?.toLowerCase().includes('aws') ? 'AWS' : 'OC'}
+                      </span>
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                           <b style={{ color: isCurrent ? '#20d6c7' : '#d9e2e1', fontSize: '11.5px' }}>{item.name}</b>
@@ -279,7 +282,7 @@ export function Topbar() {
             borderColor: active === 'Configurações' ? '#20d6c7' : undefined 
           }}
         >
-          <span>{currentUser.name.charAt(0)}</span>
+          <span>{(currentUser.name || currentUser.email || 'U').charAt(0)}</span>
         </button>
       </div>
     </header>

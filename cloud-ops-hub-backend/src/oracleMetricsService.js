@@ -3,28 +3,43 @@ const fs = require('fs');
 const path = require('path');
 const { runRemoteSsh } = require('./deployService');
 const { getCoreSecretSync } = require('./secretProvider');
+const { writeJsonAtomic } = require('./storageHelper');
 
-const ORDS_HOST = getCoreSecretSync('ORDS_HOST', 'G31AC88BC331093-CLOUDOPSHUB.adb.sa-saopaulo-1.oraclecloudapps.com');
-const ORDS_PATH = getCoreSecretSync('ORDS_PATH', '/ords/admin/_/sql');
-const ORDS_AUTH = getCoreSecretSync('ORDS_AUTH', '');
+function getOrdsSettings() {
+  const host = process.env.ORDS_HOST !== undefined
+    ? process.env.ORDS_HOST
+    : getCoreSecretSync('ORDS_HOST', '');
+  const pathStr = process.env.ORDS_PATH || getCoreSecretSync('ORDS_PATH', '/ords/admin/_/sql');
+  const auth = process.env.ORDS_AUTH !== undefined
+    ? process.env.ORDS_AUTH
+    : getCoreSecretSync('ORDS_AUTH', '');
+  return { host, path: pathStr, auth };
+}
 
-const LOCAL_METRICS_FILE = path.join(__dirname, '..', 'database', 'metrics_history.json');
+function getLocalMetricsFile() {
+  const baseDir = process.env.CLOUDOPS_DATA_DIR || path.join(__dirname, '..', 'database');
+  return path.join(baseDir, 'metrics_history.json');
+}
 
 // Executa SQL diretamente via ORDS REST no Oracle ATP
 function executeSql(sqlQuery) {
+  const ords = getOrdsSettings();
+  if (!ords.host || !ords.auth) {
+    return Promise.resolve(null);
+  }
   return new Promise((resolve, reject) => {
-    let hostname = ORDS_HOST.replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+    let hostname = ords.host.replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
     const data = Buffer.from(sqlQuery, 'utf8');
 
     const options = {
       hostname,
       port: 443,
-      path: ORDS_PATH,
+      path: ords.path,
       method: 'POST',
       headers: {
         'Content-Type': 'application/sql',
         'Content-Length': data.length,
-        'Authorization': `Basic ${ORDS_AUTH}`
+        'Authorization': `Basic ${ords.auth}`
       },
       timeout: 10000
     };
@@ -78,8 +93,10 @@ async function initMetricsTable() {
 // Fallback local se o banco estiver inacessível
 function loadLocalMetrics() {
   try {
-    if (fs.existsSync(LOCAL_METRICS_FILE)) {
-      return JSON.parse(fs.readFileSync(LOCAL_METRICS_FILE, 'utf8'));
+    const file = getLocalMetricsFile();
+    if (fs.existsSync(file)) {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      return Array.isArray(parsed) ? parsed : [];
     }
   } catch (e) {}
   return [];
@@ -87,9 +104,7 @@ function loadLocalMetrics() {
 
 function saveLocalMetrics(records) {
   try {
-    const dir = path.dirname(LOCAL_METRICS_FILE);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(LOCAL_METRICS_FILE, JSON.stringify(records.slice(0, 300), null, 2), 'utf8');
+    writeJsonAtomic(getLocalMetricsFile(), records.slice(0, 300));
   } catch (e) {}
 }
 
@@ -145,13 +160,16 @@ async function collectAndRecordMetrics() {
 
 // Busca histórico dos últimos N registros / 24h
 async function getMetricsHistory(limit = 48) {
+  const parsedLimit = Number.parseInt(limit, 10);
+  const safeLimit = Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), 500) : 48;
+
   try {
     const sql = `
     SELECT TO_CHAR(RECORDED_AT, 'YYYY-MM-DD"T"HH24:MI:SS') as RECORDED_AT,
            CPU_PERCENT, RAM_USED_MB, RAM_TOTAL_MB, RAM_PERCENT, DISK_PERCENT, CONTAINERS_ONLINE
     FROM CLOUDOPS_METRICS_HISTORY
     ORDER BY RECORDED_AT DESC
-    FETCH FIRST ${Number(limit)} ROWS ONLY
+    FETCH FIRST ${safeLimit} ROWS ONLY
     `;
     const res = await executeSql(sql);
 
@@ -210,7 +228,7 @@ async function getMetricsHistory(limit = 48) {
     saveLocalMetrics(local);
   }
 
-  return local.slice(0, limit).reverse().map(r => {
+  return local.slice(0, safeLimit).reverse().map(r => {
     const ts = r.recordedAt || r.timestamp || new Date().toISOString();
     const cpu = Number(r.cpuPercent ?? r.cpu_percent ?? 0);
     const ramUsed = Number(r.ramUsedMb ?? r.ram_used_mb ?? 380);
@@ -241,13 +259,28 @@ async function getMetricsHistory(limit = 48) {
 
 // Inicia coleta periódica automática (a cada 10 minutos)
 let metricsInterval = null;
+let metricsStartupTimer = null;
+
 function startMetricsCollector(intervalMinutes = 10) {
-  if (metricsInterval) clearInterval(metricsInterval);
+  stopMetricsCollector();
   initMetricsTable().catch(() => {});
   // Coleta inicial após 5s
-  setTimeout(collectAndRecordMetrics, 5000);
+  metricsStartupTimer = setTimeout(collectAndRecordMetrics, 5000);
+  if (metricsStartupTimer.unref) metricsStartupTimer.unref();
   metricsInterval = setInterval(collectAndRecordMetrics, intervalMinutes * 60 * 1000);
+  if (metricsInterval.unref) metricsInterval.unref();
   console.log(`[OracleMetrics] Coleta de métricas históricas ativa (a cada ${intervalMinutes} min no Oracle ATP).`);
+}
+
+function stopMetricsCollector() {
+  if (metricsStartupTimer) {
+    clearTimeout(metricsStartupTimer);
+    metricsStartupTimer = null;
+  }
+  if (metricsInterval) {
+    clearInterval(metricsInterval);
+    metricsInterval = null;
+  }
 }
 
 module.exports = {
@@ -255,5 +288,6 @@ module.exports = {
   collectAndRecordMetrics,
   getMetricsHistory,
   startMetricsCollector,
+  stopMetricsCollector,
   executeSql
 };

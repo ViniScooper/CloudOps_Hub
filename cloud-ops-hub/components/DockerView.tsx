@@ -6,13 +6,14 @@ import {
   FileText, Server, X
 } from 'lucide-react'
 import { getApiUrl } from '../lib/api'
-import { ContainerItem, Server as ServerType } from '../types'
+import { isOracleProdNode, isS23Node, nodeHasCapability, getExecTarget } from '../lib/nodeCapabilities'
+import { ContainerItem, DockerAction, Server as ServerType } from '../types'
 
 interface DockerViewProps {
   server: ServerType | null
   containers: ContainerItem[]
   fetchLiveContainers: (server: ServerType) => Promise<void>
-  handleDockerAction: (name: string, action: 'start' | 'stop' | 'restart' | 'kill') => Promise<void>
+  handleDockerAction: (name: string, action: DockerAction) => Promise<void>
   doAction: (msg: string) => void
   setConnectModalOpen: (open: boolean) => void
 }
@@ -60,6 +61,28 @@ export function DockerView({
     )
   }
 
+  if (!nodeHasCapability(server, 'docker') || isS23Node(server)) {
+    return (
+      <div>
+        <div className="section-heading">
+          <div>
+            <h2>Gerenciador Visual de Docker</h2>
+            <p>Nó selecionado: {server.name} ({server.ip})</p>
+          </div>
+        </div>
+        <div className="panel" style={{ padding: '48px 24px', textAlign: 'center', marginTop: '16px', borderColor: 'rgba(16, 185, 129, 0.25)', background: 'linear-gradient(145deg, #0d1815, #080c0e)' }}>
+          <div style={{ width: '56px', height: '56px', borderRadius: '50%', background: 'rgba(16, 185, 129, 0.1)', display: 'grid', placeItems: 'center', margin: '0 auto 16px', color: '#10b981' }}>
+            <Container size={28} />
+          </div>
+          <h3 style={{ margin: '0 0 8px', fontSize: '17px', color: '#edf4f2' }}>Galaxy S23 FE — Nó Edge Isolado (Sem Docker Engine)</h3>
+          <p style={{ margin: '0 auto', fontSize: '12.5px', color: '#8fa4a8', maxWidth: '520px', lineHeight: 1.6 }}>
+            Este nó executa Ubuntu ARM64 via <b>Termux proot-distro</b> e não possui daemon Docker Engine ativo. Nenhum container das VMs Oracle está vinculado a este dispositivo. Utilize a aba <b>Terminal</b> para gerenciar processos nativos.
+          </p>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <>
       <div className="section-heading">
@@ -86,16 +109,17 @@ export function DockerView({
             onClick={async () => {
               doAction('Configurando rotação de logs Docker e liberando disco...')
               try {
+                const target = getExecTarget(server)
                 const res = await fetch(getApiUrl('/api/docker/optimize-logs'), {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ ip: server?.ip || '137.131.185.243', user: 'ubuntu' })
+                  body: JSON.stringify({ ip: target.ip, user: target.user, serverId: target.serverId })
                 })
-                const data = await res.json()
-                if (data.ok) {
+                const data = await res.json().catch(() => ({}))
+                if (res.ok && (data.ok || data.success)) {
                   doAction('✅ Logs Docker otimizados! Rotação ativa (max-size: 10m) sem risco de encher o disco.')
                 } else {
-                  doAction(`Erro ao otimizar: ${data.error}`)
+                  doAction(`Erro ao otimizar: ${data.error || `HTTP ${res.status}`}`)
                 }
               } catch (e: any) {
                 doAction(`Falha: ${e.message}`)
@@ -119,7 +143,7 @@ export function DockerView({
         </div>
         <div className="container-list">
           {/* Card Oficial do CloudOps Hub Backend (Core DevOps) */}
-          {(server?.ip === '137.131.185.243' || server?.id === 'oracle-prod' || !server?.name?.includes('micro')) && (
+          {isOracleProdNode(server) && (
             <div className="container-row" style={{ background: 'linear-gradient(90deg, rgba(32, 214, 199, 0.08) 0%, rgba(9, 18, 21, 0.95) 100%)', borderColor: 'rgba(32, 214, 199, 0.3)' }}>
               <span className="status-dot emerald" />
               <div className="container-info">
@@ -141,19 +165,7 @@ export function DockerView({
                   className="row-menu"
                   title="Reiniciar CloudOps Hub Backend"
                   style={{ color: '#20d6c7' }}
-                  onClick={async () => {
-                    doAction('Reiniciando CloudOps Hub Backend na VM...')
-                    try {
-                      await fetch(getApiUrl('/api/env/restart'), {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ project: 'cloudops_hub' })
-                      })
-                      doAction('✅ CloudOps Hub reiniciado com sucesso!')
-                    } catch (e: any) {
-                      doAction(`Falha ao reiniciar: ${e.message}`)
-                    }
-                  }}
+                  onClick={() => handleDockerAction('cloudops_hub_backend', 'restart')}
                 >
                   <RefreshCw size={13} />
                 </button>
@@ -224,9 +236,13 @@ export function DockerView({
                       setIsLoadingLogs(true)
                       setContainerLogsText('Carregando logs via Docker Engine SSH...')
                       try {
-                        const res = await fetch(getApiUrl(`/api/docker/logs/${encodeURIComponent(item.name)}?tail=100`))
-                        const data = await res.json()
-                        if (data.logs) {
+                        const res = await fetch(
+                          getApiUrl(`/api/docker/logs/${encodeURIComponent(item.name)}?tail=100&ip=${encodeURIComponent(server.ip)}&serverId=${encodeURIComponent(server.id)}`)
+                        )
+                        const data = await res.json().catch(() => ({}))
+                        if (!res.ok || data.success === false) {
+                          setContainerLogsText(`Erro: ${data.error || `HTTP ${res.status}`}`)
+                        } else if (data.logs) {
                           setContainerLogsText(data.logs)
                         } else {
                           setContainerLogsText('Nenhum log retornado pelo Docker.')
@@ -304,17 +320,18 @@ export function DockerView({
                   try {
                     const portParam = newContainerPort ? `-p ${newContainerPort}` : ''
                     const cmd = `docker run -d --name ${newContainerName} --restart unless-stopped ${portParam} ${newContainerImage}`
+                    const target = getExecTarget(server)
                     const res = await fetch(getApiUrl('/api/servers/exec'), {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ ip: server?.ip || '137.131.185.243', user: 'ubuntu', command: cmd })
+                      body: JSON.stringify({ ...target, command: cmd })
                     })
-                    const data = await res.json()
-                    if (data.output) {
+                    const data = await res.json().catch(() => ({}))
+                    if (res.ok && data.success !== false && !data.error) {
                       doAction(`Container ${newContainerName} criado com sucesso!`)
                       fetchLiveContainers(server)
                     } else {
-                      doAction(`Erro ao criar container: ${data.error}`)
+                      doAction(`Erro ao criar container: ${data.error || data.output || `HTTP ${res.status}`}`)
                     }
                   } catch (e: any) {
                     doAction(`Erro: ${e.message}`)
@@ -364,9 +381,15 @@ export function DockerView({
                 onClick={async () => {
                   setIsLoadingLogs(true)
                   try {
-                    const res = await fetch(getApiUrl(`/api/docker/logs/${encodeURIComponent(activeLogContainer)}?tail=100`))
-                    const data = await res.json()
-                    setContainerLogsText(data.logs || 'Nenhum log retornado.')
+                    const res = await fetch(
+                      getApiUrl(`/api/docker/logs/${encodeURIComponent(activeLogContainer)}?tail=100&ip=${encodeURIComponent(server.ip)}&serverId=${encodeURIComponent(server.id)}`)
+                    )
+                    const data = await res.json().catch(() => ({}))
+                    if (!res.ok || data.success === false) {
+                      setContainerLogsText(`Erro: ${data.error || `HTTP ${res.status}`}`)
+                    } else {
+                      setContainerLogsText(data.logs || 'Nenhum log retornado.')
+                    }
                   } catch (e: any) {
                     setContainerLogsText(`Erro: ${e.message}`)
                   } finally {

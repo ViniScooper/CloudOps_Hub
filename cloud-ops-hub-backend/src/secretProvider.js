@@ -1,10 +1,5 @@
 /**
  * secretProvider.js — Provedor Unificado de Segredos em Memória & OCI Vault
- * 
- * Arquitetura de Camadas:
- * 1. OCI Vault (Nativo Oracle Cloud): Segredos recuperados via OCI Secrets Service em RAM. Zero arquivos no disco.
- * 2. Criptografia Local AES-256-GCM (Portabilidade VPS / Hostinger): Criptografia de repouso (.env.enc).
- * 3. Injeção em Memória no Docker: Entrega de variáveis para containers sem salvar .env plaintext no host.
  */
 
 const fs = require('fs');
@@ -12,31 +7,51 @@ const path = require('path');
 const https = require('https');
 const crypto = require('crypto');
 const { encrypt, decrypt } = require('./crypto');
+const { assertSafeIdentifier } = require('./security');
+const { writeJsonAtomic } = require('./storageHelper');
 
-const SECRETS_DIR = path.join(__dirname, '..', 'database', 'encrypted_secrets');
-if (!fs.existsSync(SECRETS_DIR)) {
-  fs.mkdirSync(SECRETS_DIR, { recursive: true });
+function getSecretsDir() {
+  const baseDir = process.env.CLOUDOPS_DATA_DIR || path.join(__dirname, '..', 'database');
+  const dir = path.join(baseDir, 'encrypted_secrets');
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  return dir;
 }
 
-// Cache em memória para evitar chamadas de disco/rede desnecessárias
-const _memoryCache = {};
+function resolveSafeSecretPath(project) {
+  const safeProject = assertSafeIdentifier(project, 'Projeto');
+  const baseDir = path.resolve(getSecretsDir());
+  const resolved = path.resolve(baseDir, `${safeProject}.enc`);
+  if (!resolved.startsWith(baseDir + path.sep)) {
+    const err = new Error('Caminho de segredo inválido (path traversal bloqueado).');
+    err.statusCode = 400;
+    throw err;
+  }
+  return { safeProject, filePath: resolved, baseDir };
+}
 
-/**
- * Detecta se a máquina possui credenciais da Oracle Cloud configuradas
- */
+// Cache em memória usando Map para evitar prototype pollution e isolamento por diretório
+const _memoryCache = new Map();
+
+function cacheKey(baseDir, safeProject) {
+  return `${baseDir}::${safeProject}`;
+}
+
+function clearCache() {
+  _memoryCache.clear();
+}
+
 function isOciAvailable() {
   const homeDir = process.env.USERPROFILE || process.env.HOME || '/home/ubuntu';
   const configPath = process.env.OCI_CONFIG_FILE || path.join(homeDir, '.oci', 'config');
   return fs.existsSync(configPath) || !!process.env.OCI_SECRET_OCID;
 }
 
-/**
- * Recupera configuração e chave da OCI
- */
 function getOciConfig() {
   const homeDir = process.env.USERPROFILE || process.env.HOME || '/home/ubuntu';
   const configPath = process.env.OCI_CONFIG_FILE || path.join(homeDir, '.oci', 'config');
-  
+
   if (!fs.existsSync(configPath)) {
     return null;
   }
@@ -72,9 +87,6 @@ function getOciConfig() {
   };
 }
 
-/**
- * Assina requisição REST para a API da Oracle Cloud (Zero dependência)
- */
 function signOciRequest({ method, host, pathWithQuery, body, tenancy, user, fingerprint, privateKey }) {
   const dateStr = new Date().toUTCString();
   const headersToSign = ['date', '(request-target)', 'host'];
@@ -106,14 +118,12 @@ function signOciRequest({ method, host, pathWithQuery, body, tenancy, user, fing
     const bodyStr = typeof body === 'string' ? body : JSON.stringify(body || {});
     headers['content-type'] = 'application/json';
     headers['content-length'] = Buffer.byteLength(bodyStr);
+    headers['x-content-sha256'] = sha256Base64;
   }
 
   return headers;
 }
 
-/**
- * Busca Segredo diretamente no OCI Vault via REST API
- */
 async function fetchSecretFromOciVault(secretId) {
   const ociConfig = getOciConfig();
   if (!ociConfig || !secretId) {
@@ -138,10 +148,11 @@ async function fetchSecretFromOciVault(secretId) {
       hostname: host,
       path: pathWithQuery,
       method: 'GET',
-      headers
+      headers,
+      timeout: 10000
     }, (res) => {
       let data = '';
-      res.on('data', chunk => { data += chunk; });
+      res.on('data', (chunk) => { data += chunk; });
       res.on('end', () => {
         if (res.statusCode >= 200 && res.statusCode < 300) {
           try {
@@ -151,7 +162,7 @@ async function fetchSecretFromOciVault(secretId) {
               const decodedStr = Buffer.from(base64Content, 'base64').toString('utf8');
               try {
                 resolve(JSON.parse(decodedStr));
-              } catch (_) {
+              } catch {
                 resolve(decodedStr);
               }
             } else {
@@ -166,26 +177,29 @@ async function fetchSecretFromOciVault(secretId) {
       });
     });
 
+    req.on('timeout', () => {
+      req.destroy();
+      reject(new Error('Timeout ao consultar OCI Vault.'));
+    });
     req.on('error', (err) => reject(err));
     req.end();
   });
 }
 
-/**
- * Lê segredos de um projeto (OCI Vault -> Local Encrypted .enc -> Memória)
- */
 async function getSecrets(project) {
-  if (_memoryCache[project]) {
-    return _memoryCache[project];
+  const { safeProject, filePath, baseDir } = resolveSafeSecretPath(project);
+  const key = cacheKey(baseDir, safeProject);
+
+  if (_memoryCache.has(key)) {
+    return _memoryCache.get(key);
   }
 
-  // 1. Tenta buscar no OCI Vault se configurado
-  const ociSecretId = process.env[`OCI_SECRET_ID_${project.toUpperCase()}`] || process.env.OCI_VAULT_SECRET_OCID;
+  const ociSecretId = process.env[`OCI_SECRET_ID_${safeProject.toUpperCase()}`] || process.env.OCI_VAULT_SECRET_OCID;
   if (process.env.OCI_VAULT_ENABLED === 'true' && ociSecretId && isOciAvailable()) {
     try {
       const ociData = await fetchSecretFromOciVault(ociSecretId);
       if (ociData && typeof ociData === 'object') {
-        _memoryCache[project] = ociData;
+        _memoryCache.set(key, ociData);
         return ociData;
       }
     } catch (err) {
@@ -193,35 +207,31 @@ async function getSecrets(project) {
     }
   }
 
-  // 2. Fallback: Lê do arquivo criptografado local em repouso (database/encrypted_secrets/{project}.enc)
-  const encFile = path.join(SECRETS_DIR, `${project}.enc`);
-  if (fs.existsSync(encFile)) {
+  if (fs.existsSync(filePath)) {
     try {
-      const rawEnc = JSON.parse(fs.readFileSync(encFile, 'utf8'));
+      const rawEnc = JSON.parse(fs.readFileSync(filePath, 'utf8'));
       const decryptedStr = decrypt(rawEnc.encrypted, rawEnc.iv, rawEnc.tag);
       const parsed = JSON.parse(decryptedStr);
-      _memoryCache[project] = parsed;
-      return parsed;
+      if (parsed && typeof parsed === 'object') {
+        _memoryCache.set(key, parsed);
+        return parsed;
+      }
     } catch (err) {
-      console.error(`[SecretProvider] Erro ao descriptografar ${encFile}:`, err.message);
+      console.error(`[SecretProvider] Erro ao descriptografar ${filePath}:`, err.message);
     }
   }
 
   return {};
 }
 
-/**
- * Salva segredos criptografados em repouso com AES-256-GCM (Nunca salva em plaintext!)
- */
 async function saveSecrets(project, secretsObj) {
-  _memoryCache[project] = secretsObj;
+  const { safeProject, filePath, baseDir } = resolveSafeSecretPath(project);
+  const cleanObj = secretsObj && typeof secretsObj === 'object' ? secretsObj : {};
+  _memoryCache.set(cacheKey(baseDir, safeProject), cleanObj);
 
-  // Garante a gravação no arquivo criptografado local (AES-256-GCM)
-  const jsonStr = JSON.stringify(secretsObj, null, 2);
+  const jsonStr = JSON.stringify(cleanObj, null, 2);
   const encResult = encrypt(jsonStr);
-  const encFile = path.join(SECRETS_DIR, `${project}.enc`);
-  
-  fs.writeFileSync(encFile, JSON.stringify(encResult, null, 2), 'utf8');
+  writeJsonAtomic(filePath, encResult);
 
   return {
     success: true,
@@ -230,47 +240,42 @@ async function saveSecrets(project, secretsObj) {
   };
 }
 
-/**
- * Busca um segredo operacional prioritariamente de variáveis de ambiente ou do cofre AES-256-GCM local
- */
 function getCoreSecretSync(key, defaultFallback = '') {
   if (process.env[key] && String(process.env[key]).trim() !== '') {
     return String(process.env[key]).trim();
   }
-  if (_memoryCache.cloudops_hub && _memoryCache.cloudops_hub[key]) {
-    return _memoryCache.cloudops_hub[key];
+  const baseDir = path.resolve(getSecretsDir());
+  const mKey = cacheKey(baseDir, 'cloudops_hub');
+  const cached = _memoryCache.get(mKey);
+  if (cached && cached[key]) {
+    return cached[key];
   }
-  const encFile = path.join(SECRETS_DIR, 'cloudops_hub.enc');
+  const encFile = path.join(baseDir, 'cloudops_hub.enc');
   if (fs.existsSync(encFile)) {
     try {
       const rawEnc = JSON.parse(fs.readFileSync(encFile, 'utf8'));
       const decryptedStr = decrypt(rawEnc.encrypted, rawEnc.iv, rawEnc.tag);
       const parsed = JSON.parse(decryptedStr);
-      _memoryCache.cloudops_hub = parsed;
+      _memoryCache.set(mKey, parsed);
       if (parsed && parsed[key]) return parsed[key];
-    } catch (_) {}
+    } catch {}
   }
   return defaultFallback;
 }
 
-/**
- * Formata os segredos como argumentos seguros para o comando docker run
- * Evita passar na linha de comando exposta via 'ps aux'
- */
 function getDockerEnvFlags(secretsObj) {
   if (!secretsObj || typeof secretsObj !== 'object') return '';
   return Object.entries(secretsObj)
+    .filter(([k]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k))
     .map(([k, v]) => `-e ${k}='${String(v).replace(/'/g, "'\\''")}'`)
     .join(' ');
 }
 
-/**
- * Diagnóstico de Saúde do Provedor de Segredos
- */
 function getProviderStatus() {
+  const secretsDir = getSecretsDir();
   const ociAvailable = isOciAvailable();
   const ociEnabled = process.env.OCI_VAULT_ENABLED === 'true';
-  const encFiles = fs.existsSync(SECRETS_DIR) ? fs.readdirSync(SECRETS_DIR).filter(f => f.endsWith('.enc')) : [];
+  const encFiles = fs.existsSync(secretsDir) ? fs.readdirSync(secretsDir).filter((f) => f.endsWith('.enc')) : [];
 
   return {
     activeProvider: ociEnabled && ociAvailable ? 'OCI_VAULT' : 'AES_256_GCM_ENCRYPTED_DISK',
@@ -287,5 +292,7 @@ module.exports = {
   getCoreSecretSync,
   getDockerEnvFlags,
   getProviderStatus,
-  fetchSecretFromOciVault
+  fetchSecretFromOciVault,
+  resolveSafeSecretPath,
+  clearCache
 };

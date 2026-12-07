@@ -6,6 +6,7 @@ import {
 } from 'lucide-react'
 import { getApiUrl } from '../lib/api'
 import { useWorkspace } from '../context/WorkspaceContext'
+import { isMicroNode, isS23Node, nodeHasCapability } from '../lib/nodeCapabilities'
 import { ResourceHistoryChart } from './ResourceHistoryChart'
 import { VmBotsSection } from './VmBotsSection'
 import { ThreatShieldCard } from './ThreatShieldCard'
@@ -29,7 +30,7 @@ export function DashboardView({
   setActive,
   doAction
 }: DashboardViewProps) {
-  const { setConnectModalOpen } = useWorkspace()
+  const { setConnectModalOpen, handleDockerAction, isAdminUser } = useWorkspace()
   if (!server) {
     return (
       <div style={{
@@ -67,9 +68,9 @@ export function DashboardView({
     )
   }
 
-  const isMaster = (currentUser?.email || '').trim().toLowerCase() === 'vviniciuslourenco@gmail.com'
-  const isMicro = isMaster && (server?.ip === '137.131.187.54' || server?.name?.includes('micro') || server?.id === 'oracle-micro-02')
-  const isS23 = server?.id === 's23fe-homelab' || server?.name?.includes('S23')
+  const isMaster = isAdminUser
+  const isMicro = isMaster && isMicroNode(server)
+  const isS23 = isS23Node(server)
 
   return (
     <>
@@ -113,7 +114,9 @@ export function DashboardView({
           {serverList.map(item => (
             <div className={`resource-row ${item.id === server.id ? 'selected' : ''}`} key={item.id}>
               <div className="resource-name">
-                <span className="provider-mark small oracle">OC</span>
+                <span className={`provider-mark small ${item.color || 'oracle'}`}>
+                  {isS23Node(item) ? 'EDGE' : item.provider?.toLowerCase().includes('aws') ? 'AWS' : 'OC'}
+                </span>
                 <span>
                   <strong>{item.name}</strong>
                   <small>{item.ip}</small>
@@ -146,8 +149,8 @@ export function DashboardView({
         </button>
       </section>
 
-      {/* Threat Shield & Defesa de Borda (Dedicado e isolado por VM — não aplicável ao nó Edge S23 FE) */}
-      {!isS23 && (
+      {/* Threat Shield & Defesa de Borda (Somente admin e nós com capacidade 'security') */}
+      {isAdminUser && nodeHasCapability(server, 'security') && (
         <ThreatShieldCard 
           server={server} 
           doAction={doAction} 
@@ -227,7 +230,15 @@ export function DashboardView({
                     <span><b>{item.cpu || '0%'}</b><small>CPU</small></span>
                     <span><b>{item.memory || '0 MB'}</b><small>RAM</small></span>
                   </div>
-                  <button className="row-menu" title={`Reiniciar container ${item.name}`} onClick={() => doAction(`Reiniciando container ${item.name}...`)} aria-label={`Opções de ${item.name}`}>
+                  <button
+                    className="row-menu"
+                    title={`Reiniciar container ${item.name}`}
+                    onClick={() => {
+                      if (!nodeHasCapability(server, 'docker') || isMicro) return
+                      handleDockerAction(item.name, 'restart')
+                    }}
+                    aria-label={`Opções de ${item.name}`}
+                  >
                     <RotateCcw size={14} />
                   </button>
                 </div>
@@ -359,11 +370,11 @@ export function DashboardView({
                       doAction('Iniciando dump do MySQL boteco_db e compactação gzip...')
                       try {
                         const res = await fetch(getApiUrl('/api/backups/create'), { method: 'POST' })
-                        const data = await res.json()
-                        if (data.success) {
+                        const data = await res.json().catch(() => ({}))
+                        if (res.ok && data.success) {
                           doAction(`✅ Snapshot gerado com sucesso: ${data.filename}! Salvo na VM.`)
                         } else {
-                          doAction(`Aviso: ${data.error || 'Falha no dump'}`)
+                          doAction(`Aviso: ${data.error || `HTTP ${res.status}`}`)
                         }
                       } catch (err: any) {
                         doAction(`Erro ao gerar backup: ${err.message}`)
@@ -397,11 +408,11 @@ export function DashboardView({
                       doAction('Disparando alerta de teste no WhatsApp (CallMeBot)...')
                       try {
                         const res = await fetch(getApiUrl('/api/watchdog/test-alert'), { method: 'POST' })
-                        const data = await res.json()
-                        if (data.success) {
+                        const data = await res.json().catch(() => ({}))
+                        if (res.ok && data.success) {
                           doAction('✅ Alerta de teste enviado com sucesso para o WhatsApp!')
                         } else {
-                          doAction(`Aviso: ${data.error || 'Falha ao enviar'}`)
+                          doAction(`Aviso: ${data.error || `HTTP ${res.status}`}`)
                         }
                       } catch (e: any) {
                         doAction(`Erro no teste: ${e.message}`)

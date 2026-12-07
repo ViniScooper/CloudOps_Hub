@@ -11,11 +11,17 @@ const deployService = require('../deployService');
 const oracleScraper = require('../oracleScraper');
 const auditService = require('../auditService');
 const secretProvider = require('../secretProvider');
-const { extractClientIp } = require('../security');
+const { extractClientIp, assertSafeIdentifier } = require('../security');
 
 async function envRoutes(fastify, options) {
-  fastify.get('/api/env', async (request) => {
+  fastify.get('/api/env', async (request, reply) => {
     const { project = 'cloudops_hub' } = request.query || {};
+    let safeProject;
+    try {
+      safeProject = assertSafeIdentifier(String(project), 'Projeto');
+    } catch (err) {
+      return reply.code(400).send({ success: false, error: err.message });
+    }
 
     // Base de templates por projeto
     const baseTemplates = {
@@ -73,13 +79,13 @@ async function envRoutes(fastify, options) {
       ]
     };
 
-    const normProject = project === "furdunco" ? "furdunco_cafe_cultura" : project;
+    const normProject = safeProject === "furdunco" ? "furdunco_cafe_cultura" : safeProject;
     const templateList = baseTemplates[normProject] || baseTemplates.cloudops_hub;
 
     // Busca segredos salvos no OCI Vault ou no arquivo encriptado local
     let savedSecrets = {};
     try {
-      savedSecrets = await secretProvider.getSecrets(project);
+      savedSecrets = await secretProvider.getSecrets(safeProject);
     } catch (_) {}
 
     // Mescla valores salvos mantendo a máscara de exibição para secrets
@@ -97,7 +103,7 @@ async function envRoutes(fastify, options) {
 
     return {
       success: true,
-      project,
+      project: safeProject,
       envVars: list,
       security: {
         provider: status.activeProvider,
@@ -107,36 +113,54 @@ async function envRoutes(fastify, options) {
     };
   });
 
-  fastify.post('/api/env', async (request) => {
+  fastify.post('/api/env', async (request, reply) => {
     const { project = 'cloudops_hub', envVars = [] } = request.body || {};
     const clientIp = extractClientIp(request);
+    const actorEmail = request.user?.email || 'system';
 
-    // Converte lista em dicionário chave/valor
+    let safeProject;
+    try {
+      safeProject = assertSafeIdentifier(String(project), 'Projeto');
+    } catch (err) {
+      return reply.code(400).send({ success: false, error: err.message });
+    }
+
+    if (!Array.isArray(envVars)) {
+      return reply.code(400).send({ success: false, error: 'envVars deve ser um array.' });
+    }
+
+    let prev = {};
+    try {
+      prev = await secretProvider.getSecrets(safeProject);
+    } catch {}
+
+    // Converte lista em dicionário chave/valor validando cada chave
     const secretsMap = {};
     for (const item of envVars) {
-      if (item && item.key) {
-        // Se o valor for a máscara '••••••••', busca o valor anterior existente para não sobrescrever com asteriscos
-        if (item.value === '••••••••') {
-          const prev = await secretProvider.getSecrets(project);
-          secretsMap[item.key] = prev[item.key] || '';
-        } else {
-          secretsMap[item.key] = item.value;
-        }
+      if (!item || typeof item.key !== 'string') continue;
+      const cleanKey = item.key.trim();
+      if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(cleanKey) || cleanKey === '__proto__' || cleanKey === 'constructor' || cleanKey === 'prototype') {
+        return reply.code(400).send({ success: false, error: `Chave de variável inválida: ${cleanKey}` });
+      }
+      if (item.value === '••••••••') {
+        secretsMap[cleanKey] = prev[cleanKey] || '';
+      } else {
+        secretsMap[cleanKey] = item.value;
       }
     }
 
     // Salva com criptografia (OCI Vault ou AES-256-GCM local)
-    const saveResult = await secretProvider.saveSecrets(project, secretsMap);
+    const saveResult = await secretProvider.saveSecrets(safeProject, secretsMap);
 
     let restartMsg = '';
     try {
-      if (project === 'controle_financeiro' || project === 'fincontrol') {
+      if (safeProject === 'controle_financeiro' || safeProject === 'fincontrol') {
         await deployService.runRemoteSsh('sudo docker restart financeiro_backend');
         restartMsg = 'Container financeiro_backend reiniciado com sucesso com segredos em memória!';
-      } else if (project === 'furdunco_cafe_cultura' || project === 'furdunco' || project === 'furdunco_backend') {
+      } else if (safeProject === 'furdunco_cafe_cultura' || safeProject === 'furdunco' || safeProject === 'furdunco_backend') {
         await deployService.runRemoteSsh('sudo docker restart furdunco_backend');
         restartMsg = 'Container furdunco_backend reiniciado com sucesso com segredos em memória!';
-      } else if (project === 'cardapio_digital' || project === 'boteco_backend') {
+      } else if (safeProject === 'cardapio_digital' || safeProject === 'boteco_backend') {
         await deployService.runRemoteSsh('sudo docker restart boteco_backend');
         restartMsg = 'Container boteco_backend reiniciado com sucesso com segredos em memória!';
       } else {
@@ -147,19 +171,19 @@ async function envRoutes(fastify, options) {
     }
 
     auditService.logEvent({
-      user: 'operator',
+      user: actorEmail,
       action: 'UPDATE_ENCRYPTED_SECRETS',
-      target: project,
+      target: safeProject,
       ip: clientIp,
       status: 'SUCCESS',
-      details: `Atualizados segredos com ${saveResult.storage} para ${project}`
+      details: `Atualizados segredos com ${saveResult.storage} para ${safeProject}`
     });
 
-    oracleScraper.sendWhatsAppNotification(`🔐 *CloudOps Hub:* Segredos de *${project}* foram encriptados e atualizados via ${saveResult.storage}.`);
+    oracleScraper.sendWhatsAppNotification(`🔐 *CloudOps Hub:* Segredos de *${safeProject}* foram encriptados e atualizados via ${saveResult.storage}.`).catch(() => {});
 
     return {
       success: true,
-      project,
+      project: safeProject,
       storage: saveResult.storage,
       updatedAt: new Date().toISOString(),
       message: restartMsg || 'Segredos salvos com sucesso!'

@@ -1,18 +1,10 @@
 const { execFile } = require('child_process');
 const https = require('https');
-const path = require('path');
-const fs = require('fs');
+const { assertSafeBranchName } = require('./security');
 
 const DEFAULT_REPO_PATH = process.env.LOCAL_REPO_PATH || process.cwd();
 const DEFAULT_OWNER = process.env.GITHUB_OWNER || '';
 const DEFAULT_REPO = process.env.GITHUB_REPO || '';
-
-function assertSafeBranchName(branch) {
-  if (!branch || typeof branch !== 'string' || !/^[a-zA-Z0-9._\/-]+$/.test(branch) || branch.includes('..')) {
-    throw new Error(`Nome de branch inválido: ${branch}`);
-  }
-  return branch;
-}
 
 function runGitCommand(args, cwd = DEFAULT_REPO_PATH) {
   const argList = Array.isArray(args) ? args : String(args).trim().split(/\s+/);
@@ -35,6 +27,7 @@ function callGitHubApi({ method, endpoint, token, body }) {
       port: 443,
       path: endpoint,
       method: method.toUpperCase(),
+      timeout: 15000,
       headers: {
         'User-Agent': 'CloudOps-Hub-Agent',
         'Accept': 'application/vnd.github.v3+json',
@@ -59,6 +52,9 @@ function callGitHubApi({ method, endpoint, token, body }) {
       });
     });
 
+    req.on('timeout', () => {
+      req.destroy(new Error('GitHub API request timeout'));
+    });
     req.on('error', reject);
     if (dataString) req.write(dataString);
     req.end();
@@ -77,26 +73,30 @@ async function processPullRequestAndMerge({
   repo = DEFAULT_REPO,
   repoPath = DEFAULT_REPO_PATH
 }) {
-  const prTitle = title || `Melhoria automática: ${sourceBranch} ➔ ${targetBranch} (${new Date().toLocaleDateString('pt-BR')})`;
+  const safeSource = assertSafeBranchName(sourceBranch);
+  const safeTarget = assertSafeBranchName(targetBranch);
+  const prTitle = title || `Melhoria automática: ${safeSource} ➔ ${safeTarget} (${new Date().toLocaleDateString('pt-BR')})`;
   const logs = [];
   let prUrl = null;
   let prNumber = null;
 
-  logs.push(`[${new Date().toLocaleTimeString('pt-BR')}] Iniciando integração de branches: ${sourceBranch} ➔ ${targetBranch}...`);
+  logs.push(`[${new Date().toLocaleTimeString('pt-BR')}] Iniciando integração de branches: ${safeSource} ➔ ${safeTarget}...`);
 
   // Se foi fornecido token do GitHub, tentamos criar o PR formal na API do GitHub
   if (token && token.trim()) {
     try {
+      const safeOwner = encodeURIComponent(String(owner || '').trim());
+      const safeRepo = encodeURIComponent(String(repo || '').trim());
       logs.push(`[${new Date().toLocaleTimeString('pt-BR')}] Conectando à API do GitHub para criar Pull Request formal...`);
       const prRes = await callGitHubApi({
         method: 'POST',
-        endpoint: `/repos/${owner}/${repo}/pulls`,
+        endpoint: `/repos/${safeOwner}/${safeRepo}/pulls`,
         token,
         body: {
           title: prTitle,
-          head: sourceBranch,
-          base: targetBranch,
-          body: `Pull Request automatizado via **CloudOps Hub**.\nOrigem: \`${sourceBranch}\` ➔ Destino: \`${targetBranch}\`.\nData: ${new Date().toLocaleString('pt-BR')}`
+          head: safeSource,
+          base: safeTarget,
+          body: `Pull Request automatizado via **CloudOps Hub**.\nOrigem: \`${safeSource}\` ➔ Destino: \`${safeTarget}\`.\nData: ${new Date().toLocaleString('pt-BR')}`
         }
       });
 
@@ -109,10 +109,10 @@ async function processPullRequestAndMerge({
         logs.push(`[${new Date().toLocaleTimeString('pt-BR')}] Executando merge automático do PR #${prNumber}...`);
         const mergeRes = await callGitHubApi({
           method: 'PUT',
-          endpoint: `/repos/${owner}/${repo}/pulls/${prNumber}/merge`,
+          endpoint: `/repos/${safeOwner}/${safeRepo}/pulls/${prNumber}/merge`,
           token,
           body: {
-            commit_title: `Merge automatizado PR #${prNumber} (${sourceBranch} -> ${targetBranch})`,
+            commit_title: `Merge automatizado PR #${prNumber} (${safeSource} -> ${safeTarget})`,
             merge_method: 'merge'
           }
         });
@@ -124,7 +124,7 @@ async function processPullRequestAndMerge({
             method: 'github_api',
             prNumber,
             prUrl,
-            message: `Pull Request #${prNumber} mesclado com sucesso na branch ${targetBranch}!`,
+            message: `Pull Request #${prNumber} mesclado com sucesso na branch ${safeTarget}!`,
             logs
           };
         } else {
@@ -140,8 +140,6 @@ async function processPullRequestAndMerge({
 
   // Fallback / Método Direto via Git Local autenticado
   try {
-    const safeTarget = assertSafeBranchName(targetBranch);
-    const safeSource = assertSafeBranchName(sourceBranch);
     logs.push(`[${new Date().toLocaleTimeString('pt-BR')}] Sincronizando repositório local em ${repoPath}...`);
     await runGitCommand(['fetch', 'origin'], repoPath);
     

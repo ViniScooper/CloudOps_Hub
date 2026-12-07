@@ -6,14 +6,18 @@ import {
   Terminal, Sparkles, AlertCircle, CheckCircle2, User, Mail
 } from 'lucide-react'
 import { getApiUrl } from '../lib/api'
+import { nodeHasCapability } from '../lib/nodeCapabilities'
+import { Server as ServerType } from '../types'
 
 interface GitSetupModalProps {
   isOpen: boolean
   onClose: () => void
   doAction: (msg: string) => void
+  server?: ServerType | null
 }
 
-export function GitSetupModal({ isOpen, onClose, doAction }: GitSetupModalProps) {
+export function GitSetupModal({ isOpen, onClose, doAction, server }: GitSetupModalProps) {
+  const canDeploy = nodeHasCapability(server, 'deploy')
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [githubUser, setGithubUser] = useState('')
@@ -25,13 +29,16 @@ export function GitSetupModal({ isOpen, onClose, doAction }: GitSetupModalProps)
   const [copiedKey, setCopiedKey] = useState(false)
 
   const checkStatus = async () => {
+    if (!canDeploy) return
     setStatusLoading(true)
     try {
       const res = await fetch(getApiUrl('/api/git/status-vm'))
-      const data = await res.json()
-      setGitStatus(data)
-      if (data.name && data.name !== 'Não configurado') setName(data.name)
-      if (data.email && data.email !== 'Não configurado') setEmail(data.email)
+      const data = await res.json().catch(() => ({}))
+      if (res.ok) {
+        setGitStatus(data)
+        if (data.name && data.name !== 'Não configurado') setName(data.name)
+        if (data.email && data.email !== 'Não configurado') setEmail(data.email)
+      }
     } catch {
       // Backend offline ou erro de conexao
     } finally {
@@ -40,13 +47,17 @@ export function GitSetupModal({ isOpen, onClose, doAction }: GitSetupModalProps)
   }
 
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && canDeploy) {
       checkStatus()
     }
-  }, [isOpen])
+  }, [isOpen, canDeploy])
 
   const handleSetup = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!canDeploy) {
+      doAction('Auto-configuração de Git de deploy não suportada neste nó.')
+      return
+    }
     if (!name || !email) {
       alert('Por favor, preencha o Nome e o E-mail.')
       return
@@ -63,18 +74,20 @@ export function GitSetupModal({ isOpen, onClose, doAction }: GitSetupModalProps)
           name,
           email,
           githubUser,
-          githubToken
+          githubToken,
+          serverId: server?.id
         })
       })
 
-      const data = await res.json()
-      if (data.success) {
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.success) {
         setSetupResult(data)
         doAction('✅ Git instalado e autenticado com sucesso na sua VM!')
         checkStatus()
       } else {
-        alert(`Erro ao configurar Git na VM: ${data.error}`)
-        doAction(`Falha: ${data.error}`)
+        const msg = data.error || `HTTP ${res.status}`
+        alert(`Erro ao configurar Git na VM: ${msg}`)
+        doAction(`Falha: ${msg}`)
       }
     } catch (err: any) {
       alert(`Falha de conexão com o backend: ${err.message}`)
@@ -238,8 +251,8 @@ export function GitSetupModal({ isOpen, onClose, doAction }: GitSetupModalProps)
             <button 
               type="submit" 
               className="primary-button" 
-              disabled={isLoading}
-              style={{ fontWeight: 600, padding: '8px 18px' }}
+              disabled={isLoading || !canDeploy}
+              style={{ fontWeight: 600, padding: '8px 18px', opacity: canDeploy ? 1 : 0.5 }}
             >
               {isLoading ? (
                 <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>

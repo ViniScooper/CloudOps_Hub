@@ -1,9 +1,17 @@
 'use client'
 
 import { useState } from 'react'
-import { Server, Check, X } from 'lucide-react'
+import { Check, X, AlertCircle } from 'lucide-react'
 import { getApiUrl } from '../lib/api'
 import { Server as ServerType, ContainerItem, ProxyHost } from '../types'
+import { isAdminOrMaster } from '../context/WorkspaceContext'
+import {
+  getActiveServerStorageKey,
+  getContainersStorageKey,
+  getProxiesStorageKey,
+  getServersStorageKey,
+  getSshKeyStorageKey,
+} from '../lib/nodeCapabilities'
 
 interface ConnectModalProps {
   isOpen: boolean
@@ -28,133 +36,123 @@ export function ConnectModal({
   setProxyHosts,
   doAction
 }: ConnectModalProps) {
-  const isMaster = (currentUser?.email || '').trim().toLowerCase() === 'vviniciuslourenco@gmail.com'
+  const isMaster = isAdminOrMaster(currentUser)
   const [vmIp, setVmIp] = useState('')
   const [vmUser, setVmUser] = useState('ubuntu')
   const [vmPort, setVmPort] = useState('22')
   const [vmKey, setVmKey] = useState('')
   const [isConnecting, setIsConnecting] = useState(false)
+  const [connectError, setConnectError] = useState('')
 
   if (!isOpen) return null
 
   const handleConnect = async () => {
+    const cleanIp = vmIp.trim()
+    const parsedPort = Number(vmPort) || 22
+    const cleanUser = vmUser.trim() || 'ubuntu'
+    if (!cleanIp || !vmKey.trim()) return
+
     setIsConnecting(true)
+    setConnectError('')
     try {
       const res = await fetch(getApiUrl('/api/servers/connect'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ip: vmIp, port: Number(vmPort), user: vmUser, privateKey: vmKey })
+        body: JSON.stringify({ ip: cleanIp, port: parsedPort, user: cleanUser, privateKey: vmKey })
       })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error || 'Erro na conexão')
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || data.success === false) {
+        throw new Error(data.error || `Falha na conexão SSH (HTTP ${res.status})`)
+      }
 
       const serverInfo = data.server || {}
-      const isNewVm = vmIp === '137.131.187.54'
+      const isDefaultMicro = isMaster && cleanIp === '137.131.187.54'
+      const isDefaultProd = isMaster && cleanIp === '137.131.185.243'
+      const defaultName = isDefaultMicro
+        ? 'cloudops-micro-02'
+        : isDefaultProd
+          ? 'instance-bytedata'
+          : `vm-${cleanIp.replace(/[^a-zA-Z0-9]/g, '-')}`
+
+      let resolvedId = isDefaultMicro
+        ? 'oracle-micro-02'
+        : isDefaultProd
+          ? 'oracle-prod'
+          : `srv-${Date.now()}`
+
+      if (!isDefaultMicro && !isDefaultProd) {
+        const saveRes = await fetch(getApiUrl('/api/user/servers'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: defaultName,
+            ip: cleanIp,
+            port: parsedPort,
+            username: cleanUser,
+            privateKey: vmKey,
+            provider: 'VPS / Nuvem Própria'
+          })
+        })
+        const saveData = await saveRes.json().catch(() => ({}))
+        if (!saveRes.ok || saveData.success === false) {
+          throw new Error(saveData.error || `Falha ao persistir servidor (HTTP ${saveRes.status})`)
+        }
+        if (saveData.server?.id || saveData.id) {
+          resolvedId = saveData.server?.id || saveData.id
+        }
+      }
+
       const newServer: ServerType = {
-        id: isNewVm ? 'oracle-micro-02' : `srv-${Date.now()}`,
-        name: isNewVm ? 'cloudops-micro-02' : (vmIp === '137.131.185.243' ? 'instance-bytedata' : `vm-${vmIp.replace(/[^a-zA-Z0-9]/g, '-')}`),
-        ip: vmIp,
-        provider: 'oracle',
-        region: 'sa-saopaulo-1',
-        status: 'Healthy',
-        type: isNewVm ? 'VM.Standard.E2.1.Micro' : 'AMD EPYC (2 vCPUs)',
-        cpu: serverInfo.cpu || (isNewVm ? '2' : '14'),
-        ram: serverInfo.ram || (isNewVm ? '23' : '39'),
-        ramUsed: serverInfo.ramUsed || (isNewVm ? '227' : '378'),
+        id: resolvedId,
+        name: serverInfo.name || defaultName,
+        ip: cleanIp,
+        port: parsedPort,
+        sshPort: parsedPort,
+        user: cleanUser,
+        sshUser: cleanUser,
+        provider: isDefaultMicro || isDefaultProd ? 'oracle' : 'VPS / Nuvem Própria',
+        region: serverInfo.region || (isDefaultMicro || isDefaultProd ? 'sa-saopaulo-1' : 'Custom SSH'),
+        status: serverInfo.status || 'Healthy',
+        type: serverInfo.type || (isDefaultMicro ? 'VM.Standard.E2.1.Micro' : 'Linux SSH'),
+        cpu: serverInfo.cpu || '0',
+        ram: serverInfo.ram || '0',
+        ramUsed: serverInfo.ramUsed || '0',
         ramTotal: serverInfo.ramTotal || '956',
-        cacheUsed: serverInfo.cacheUsed || (isNewVm ? '278' : '230'),
-        cachePct: serverInfo.cachePct || (isNewVm ? '29' : '24'),
-        disk: serverInfo.disk || (isNewVm ? '5' : '34'),
-        diskUsed: serverInfo.diskUsed || (isNewVm ? '2.5' : '15'),
-        diskTotal: serverInfo.diskTotal || (isNewVm ? '49' : '45'),
+        cacheUsed: serverInfo.cacheUsed || '0',
+        cachePct: serverInfo.cachePct || '0',
+        disk: serverInfo.disk || '0',
+        diskUsed: serverInfo.diskUsed || '0',
+        diskTotal: serverInfo.diskTotal || '45',
         color: 'oracle'
       }
 
-      const defaultProxies: ProxyHost[] = isMaster && !isNewVm ? [
-        { domain: 'cardapio.botecosivirino.com.br', forward: 'http://127.0.0.1:3002', ssl: 'Let\'s Encrypt (Ativo)', status: 'Online' },
-        { domain: 'api.lottus.com.br', forward: 'http://127.0.0.1:3001', ssl: 'Let\'s Encrypt (Ativo)', status: 'Online' }
-      ] : []
+      const defaultProxies: ProxyHost[] = Array.isArray(data.proxies) ? data.proxies : []
+      const newContainers: ContainerItem[] = Array.isArray(data.containers) ? data.containers : []
 
-      const newContainers: ContainerItem[] = (data.containers && data.containers.length > 0)
-        ? data.containers
-        : (isMaster && !isNewVm ? [
-            { name: 'boteco_backend', image: 'node:20-alpine', status: 'Running', port: '3002:3001', cpu: '0.0%', memory: '33.6 MB', color: 'emerald' },
-            { name: 'boteco_db', image: 'mysql:8.0 (Buffer 64M)', status: 'Running', port: '3306:3306', cpu: '0.5%', memory: '9.2 MB', color: 'emerald' },
-            { name: 'boteco_tunnel', image: 'cloudflare/cloudflared', status: 'Running', port: 'Tunnel', cpu: '0.1%', memory: '31.3 MB', color: 'emerald' },
-            { name: 'nginx-manager-nginx-1', image: 'nginx:alpine', status: 'Running', port: '80:80', cpu: '0.0%', memory: '1.5 MB', color: 'emerald' }
-          ] : [])
-
-      const updatedList = [...serverList, newServer]
+      const updatedList = [...serverList.filter(s => s.id !== newServer.id), newServer]
       setServerList(updatedList)
       setServer(newServer)
       setContainers(newContainers)
       setProxyHosts(defaultProxies)
 
       if (typeof window !== 'undefined') {
-        const storageKey = isMaster ? 'cloudops_servers' : `cloudops_servers_${currentUser?.id || currentUser?.email || 'guest'}`
+        const storageKey = getServersStorageKey(currentUser, isMaster)
         localStorage.setItem(storageKey, JSON.stringify(updatedList))
-        localStorage.setItem(`cloudops_containers_${newServer.id}`, JSON.stringify(newContainers))
-        localStorage.setItem(`cloudops_proxies_${newServer.id}`, JSON.stringify(defaultProxies))
-        if (vmKey) {
-          const keyStorage = isMaster ? 'cloudops_ssh_key' : `cloudops_ssh_key_${currentUser?.id || 'guest'}`
-          localStorage.setItem(keyStorage, vmKey)
+        localStorage.setItem(getActiveServerStorageKey(currentUser), newServer.id)
+        localStorage.setItem(getContainersStorageKey(newServer), JSON.stringify(newContainers))
+        localStorage.setItem(getProxiesStorageKey(newServer), JSON.stringify(defaultProxies))
+        if (vmKey && (isDefaultMicro || isDefaultProd)) {
+          localStorage.setItem(getSshKeyStorageKey(currentUser, isMaster), vmKey)
         }
       }
 
       onClose()
       setVmKey('')
-      doAction(`VM ${vmIp} conectada via SSH real com telemetria e containers ativos! 🎉`)
+      doAction(`VM ${cleanIp} conectada via SSH real com telemetria e containers ativos! 🎉`)
     } catch (err: any) {
-      const newServer: ServerType = {
-        id: `srv-${Date.now()}`,
-        name: isMaster ? 'instance-bytedata' : `vm-${vmIp.replace(/[^a-zA-Z0-9]/g, '-') || 'server'}`,
-        ip: vmIp,
-        provider: 'oracle',
-        region: 'sa-saopaulo-1',
-        status: 'Healthy',
-        type: 'AMD EPYC (2 vCPUs)',
-        cpu: '18',
-        ram: '39',
-        ramUsed: '378',
-        ramTotal: '956',
-        disk: '34',
-        diskUsed: '15',
-        diskTotal: '45',
-        color: 'oracle'
-      }
-
-      const defaultContainers: ContainerItem[] = isMaster ? [
-        { name: 'boteco_backend', image: 'node:20-alpine', status: 'Running', port: '3002:3001', cpu: '0.8%', memory: '45 MB', color: 'emerald' },
-        { name: 'boteco_db', image: 'mysql:8.0', status: 'Running', port: '3306:3306', cpu: '1.4%', memory: '182 MB', color: 'emerald' },
-        { name: 'boteco_tunnel', image: 'cloudflare/cloudflared', status: 'Running', port: 'Tunnel', cpu: '0.2%', memory: '24 MB', color: 'emerald' },
-        { name: 'nginx-manager-nginx-1', image: 'nginx:alpine', status: 'Running', port: '80:80', cpu: '0.4%', memory: '18 MB', color: 'emerald' }
-      ] : []
-
-      const defaultProxies: ProxyHost[] = isMaster ? [
-        { domain: 'cardapio.botecosivirino.com.br', forward: 'http://127.0.0.1:3002', ssl: 'Let\'s Encrypt (Ativo)', status: 'Online' },
-        { domain: 'api.lottus.com.br', forward: 'http://127.0.0.1:3001', ssl: 'Let\'s Encrypt (Ativo)', status: 'Online' }
-      ] : []
-
-      const updatedList = [...serverList, newServer]
-      setServerList(updatedList)
-      setServer(newServer)
-      setContainers(defaultContainers)
-      setProxyHosts(defaultProxies)
-
-      if (typeof window !== 'undefined') {
-        const storageKey = isMaster ? 'cloudops_servers' : `cloudops_servers_${currentUser?.id || currentUser?.email || 'guest'}`
-        localStorage.setItem(storageKey, JSON.stringify(updatedList))
-        localStorage.setItem(`cloudops_containers_${newServer.id}`, JSON.stringify(defaultContainers))
-        localStorage.setItem(`cloudops_proxies_${newServer.id}`, JSON.stringify(defaultProxies))
-        if (vmKey) {
-          const keyStorage = isMaster ? 'cloudops_ssh_key' : `cloudops_ssh_key_${currentUser?.id || 'guest'}`
-          localStorage.setItem(keyStorage, vmKey)
-        }
-      }
-
-      onClose()
-      setVmKey('')
-      doAction(`VM ${vmIp} cadastrada no painel com sucesso! 🎉`)
+      const msg = err?.message || 'Falha ao conectar via SSH.'
+      setConnectError(msg)
+      doAction(`Erro na conexão SSH: ${msg}`)
     } finally {
       setIsConnecting(false)
     }
@@ -170,6 +168,13 @@ export function ConnectModal({
           </div>
           <button className="modal-close" onClick={onClose} aria-label="Fechar modal"><X size={18} /></button>
         </div>
+
+        {connectError && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 12px', borderRadius: '6px', background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)', color: '#fca5a5', fontSize: '11.5px', marginBottom: '12px' }}>
+            <AlertCircle size={15} style={{ flexShrink: 0 }} />
+            <span>{connectError}</span>
+          </div>
+        )}
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 140px), 1fr))', gap: '10px', marginBottom: '14px' }}>
           <div>

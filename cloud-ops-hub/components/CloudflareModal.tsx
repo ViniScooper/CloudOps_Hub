@@ -2,6 +2,7 @@
 
 import { X } from 'lucide-react'
 import { Server as ServerType } from '../types'
+import { getNodeProfile } from '../lib/nodeCapabilities'
 
 interface CloudflareModalProps {
   isOpen: boolean
@@ -18,7 +19,8 @@ export function CloudflareModal({
 }: CloudflareModalProps) {
   if (!isOpen) return null
 
-  const isVirginMicro = server?.name === 'cloudops-micro-02' || server?.ip === '137.131.187.54'
+  const { isS23, isOracleProd } = getNodeProfile(server)
+  const isIsolated = !isOracleProd
 
   return (
     <div className="modal-overlay" onClick={onClose}>
@@ -31,17 +33,24 @@ export function CloudflareModal({
           <button className="modal-close" onClick={onClose} aria-label="Fechar modal"><X size={18} /></button>
         </div>
 
-        {isVirginMicro ? (
+        {isIsolated ? (
           <>
-            <div className="step-box" style={{ borderColor: '#f59e0b44' }}>
-              <div className="step-title"><span className="status-dot amber" /> Nenhum Túnel Configurado na VM: {server?.name}</div>
+            <div className="step-box" style={{ borderColor: isS23 ? '#10b98144' : '#f59e0b44' }}>
+              <div className="step-title">
+                <span className={`status-dot ${isS23 ? 'emerald' : 'amber'}`} />{' '}
+                {isS23 ? `Nó Edge Isolado: ${server?.name}` : `Nenhum Túnel Configurado na VM: ${server?.name}`}
+              </div>
               <p style={{ fontSize: '10px', color: '#6f8387', margin: '0 0 10px' }}>
-                Esta máquina é um nó virgem recém-provisionado. O daemon cloudflared ainda não foi instalado.
+                {isS23
+                  ? 'Este dispositivo opera via túnel SSH reverso (127.0.0.1:18022 / :18080) e não possui cloudflared nem rotas de produção da Oracle.'
+                  : 'Esta máquina é um nó isolado. O daemon cloudflared da Oracle Prod não está instalado neste host.'}
               </p>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
                 <div className="parsed-item">
                   <span>Status do Túnel</span>
-                  <strong style={{ color: '#f59e0b' }}>Não Instalado</strong>
+                  <strong style={{ color: isS23 ? '#10b981' : '#f59e0b' }}>
+                    {isS23 ? 'Túnel Reverso SSH (:18022)' : 'Não Instalado'}
+                  </strong>
                 </div>
                 <div className="parsed-item">
                   <span>Portas Externas</span>
@@ -52,7 +61,9 @@ export function CloudflareModal({
             <div className="step-box">
               <div className="step-title"><span className="live-dot" /> Apontamento de Domínios</div>
               <p style={{ fontSize: '11px', color: '#6f8387', margin: '10px 0 0' }}>
-                Nenhum domínio apontado para este nó. Para criar uma nova rota, use a aba <b>Tunnels</b> ou clique no botão Mapear Novo Domínio.
+                {isS23
+                  ? 'Os domínios da Oracle Prod ficam ocultos enquanto o nó s23fe-homelab estiver selecionado.'
+                  : 'Nenhum domínio apontado para este nó.'}
               </p>
             </div>
           </>

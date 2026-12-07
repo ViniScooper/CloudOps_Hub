@@ -5,7 +5,8 @@ import {
   Activity, Check, ChevronDown, Cpu, Globe2, HardDrive, Network, Plus, RefreshCw,
   RotateCcw, Server, Shield, Zap
 } from 'lucide-react'
-import { useWorkspace } from '../context/WorkspaceContext'
+import { ADMIN_ONLY_TABS, useWorkspace } from '../context/WorkspaceContext'
+import { isOracleProdNode, isS23Node, nodeHasCapability } from '../lib/nodeCapabilities'
 import { DashboardView } from './DashboardView'
 import { ConnectorsView } from './ConnectorsView'
 import { DeployView } from './DeployView'
@@ -126,8 +127,28 @@ export function WorkspaceViewRouter() {
     scraperData,
     scraperLoading,
     setScraperLoading,
-    isMasterUser
+    isMasterUser,
+    isAdminUser
   } = useWorkspace()
+
+  if (!isAdminUser && ADMIN_ONLY_TABS.has(active)) {
+    return (
+      <div className="page-content">
+        <div className="panel" style={{ padding: '48px 24px', textAlign: 'center', borderColor: 'rgba(245, 158, 11, 0.3)', background: 'linear-gradient(145deg, #0d1518, #080c0e)' }}>
+          <div style={{ width: '56px', height: '56px', borderRadius: '50%', background: 'rgba(245, 158, 11, 0.1)', display: 'grid', placeItems: 'center', margin: '0 auto 16px', color: '#f59e0b' }}>
+            <Shield size={28} />
+          </div>
+          <h3 style={{ margin: '0 0 8px', fontSize: '18px', color: '#edf4f2' }}>Acesso Restrito ao Administrador</h3>
+          <p style={{ margin: '0 auto 20px', fontSize: '13px', color: '#8fa4a8', maxWidth: '520px', lineHeight: 1.6 }}>
+            O módulo <b>{active}</b> requer perfil de administrador ou master. Utilize o painel principal, Docker, Nginx ou Terminal nas suas VMs autorizadas.
+          </p>
+          <button className="primary-button" style={{ margin: '0 auto' }} onClick={() => setActive('Dashboard')}>
+            Voltar ao Dashboard
+          </button>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className={active === 'Odisseu AI' ? 'page-content odisseu-page-content' : 'page-content'}>
@@ -149,7 +170,9 @@ export function WorkspaceViewRouter() {
                     setTimeout(() => setRefreshed(false), 700)
                     if (server) {
                       fetchLiveSystemMetrics(server)
-                      fetchLiveContainers(server)
+                      if (nodeHasCapability(server, 'docker')) {
+                        fetchLiveContainers(server)
+                      }
                     }
                     doAction('Telemetria atualizada') 
                   }}
@@ -160,9 +183,11 @@ export function WorkspaceViewRouter() {
               <button className="primary-button" onClick={() => setConnectModalOpen(true)}>
                 <Server size={15} /> {server ? 'Adicionar Servidor' : 'Conectar Minha VM (SSH)'}
               </button>
-              <button className="refresh-button" onClick={() => setCloudShellOpen(true)} style={{ borderColor: ociCreds ? '#20d6c7' : '#182326' }}>
-                <Zap size={14} style={{ color: ociCreds ? '#20d6c7' : '#6f8387' }} /> {ociCreds ? `OCI Conectado (${ociCreds.region || 'sa-saopaulo-1'})` : 'Conectar OCI (Terraform)'}
-              </button>
+              {isAdminUser && (
+                <button className="refresh-button" onClick={() => setCloudShellOpen(true)} style={{ borderColor: ociCreds ? '#20d6c7' : '#182326' }}>
+                  <Zap size={14} style={{ color: ociCreds ? '#20d6c7' : '#6f8387' }} /> {ociCreds ? `OCI Conectado (${ociCreds.region || 'sa-saopaulo-1'})` : 'Conectar OCI (Terraform)'}
+                </button>
+              )}
             </div>
           </div>
 
@@ -170,7 +195,9 @@ export function WorkspaceViewRouter() {
           {server ? (
             <div className="server-switcher">
               <div className="server-context">
-                <span className={`provider-mark ${server.color || 'oracle'}`}>{server.provider === 'aws' ? 'aws' : 'OC'}</span>
+                <span className={`provider-mark ${server.color || 'oracle'}`}>
+                  {isS23Node(server) ? 'EDGE' : server.provider?.toLowerCase().includes('aws') ? 'aws' : 'OC'}
+                </span>
                 <div>
                   <small>Servidor Ativo em Execução</small>
                   <strong>{server.name}</strong>
@@ -190,7 +217,9 @@ export function WorkspaceViewRouter() {
                 <div className="server-menu">
                   {serverList.map(item => (
                     <button key={item.id} onClick={() => handleSwitchServer(item)}>
-                      <span className="provider-mark small oracle">OC</span>
+                      <span className={`provider-mark small ${item.color || 'oracle'}`}>
+                        {isS23Node(item) ? 'EDGE' : item.provider?.toLowerCase().includes('aws') ? 'AWS' : 'OC'}
+                      </span>
                       <span><b>{item.name}</b><small>{item.region} · {item.ip}</small></span>
                       {item.id === server.id && <Check size={15} />}
                     </button>
@@ -223,29 +252,31 @@ export function WorkspaceViewRouter() {
                 progress={Number.parseInt(String(server.ram || '44').replace('%', '')) || 0} 
                 badge={`Cache: ${server.cachePct || '24'}% (${server.cacheUsed || '226'} MB)`}
                 actionButton={
-                  <button
-                    type="button"
-                    title="Limpa buffers e caches inativos da memória do Linux (drop_caches) sem parar nenhum serviço"
-                    onClick={handleDropCaches}
-                    disabled={isDroppingCache}
-                    style={{
-                      background: isDroppingCache ? 'rgba(32, 214, 199, 0.15)' : 'rgba(168, 85, 247, 0.15)',
-                      border: '1px solid rgba(168, 85, 247, 0.35)',
-                      color: '#c084fc',
-                      borderRadius: '6px',
-                      padding: '3px 8px',
-                      fontSize: '11px',
-                      fontWeight: 600,
-                      cursor: isDroppingCache ? 'not-allowed' : 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '4px',
-                      transition: 'all 0.2s ease',
-                    }}
-                  >
-                    <Zap size={11} className={isDroppingCache ? 'animate-pulse' : ''} />
-                    {isDroppingCache ? 'Liberando...' : 'Liberar Cache'}
-                  </button>
+                  isAdminUser && nodeHasCapability(server, 'drop-caches') ? (
+                    <button
+                      type="button"
+                      title="Limpa buffers e caches inativos da memória do Linux (drop_caches) sem parar nenhum serviço"
+                      onClick={handleDropCaches}
+                      disabled={isDroppingCache}
+                      style={{
+                        background: isDroppingCache ? 'rgba(32, 214, 199, 0.15)' : 'rgba(168, 85, 247, 0.15)',
+                        border: '1px solid rgba(168, 85, 247, 0.35)',
+                        color: '#c084fc',
+                        borderRadius: '6px',
+                        padding: '3px 8px',
+                        fontSize: '11px',
+                        fontWeight: 600,
+                        cursor: isDroppingCache ? 'not-allowed' : 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '4px',
+                        transition: 'all 0.2s ease',
+                      }}
+                    >
+                      <Zap size={11} className={isDroppingCache ? 'animate-pulse' : ''} />
+                      {isDroppingCache ? 'Liberando...' : 'Liberar Cache'}
+                    </button>
+                  ) : undefined
                 }
               />
               <Metric label="Disk NVMe" value={server.diskUsed || '0'} unit={`GB / ${server.diskTotal || '45'} GB`} change={`${String(server.disk || '0').replace('%', '')}%`} icon={HardDrive} tone="amber" progress={Number.parseInt(String(server.disk || '0').replace('%', '')) || 0} />
@@ -287,7 +318,7 @@ export function WorkspaceViewRouter() {
       )}
 
       {(active === 'VM Scraper' || active === 'Robôs & Bots da VM') && (
-        server?.id === 's23fe-homelab' ? (
+        isS23Node(server) ? (
           <div className="panel" style={{ padding: '48px 24px', textAlign: 'center', borderColor: 'rgba(32, 214, 199, 0.25)', background: 'linear-gradient(145deg, #0d1518, #080c0e)' }}>
             <div style={{ width: '56px', height: '56px', borderRadius: '50%', background: 'rgba(32, 214, 199, 0.1)', display: 'grid', placeItems: 'center', margin: '0 auto 16px', color: '#20d6c7' }}>
               <Cpu size={28} />
@@ -297,7 +328,7 @@ export function WorkspaceViewRouter() {
               Nenhum robô ou scraper da Oracle VM está vinculado a este aparelho. Use a aba <b>Terminal</b> para rodar scripts ou bots próprios no Ubuntu ARM64.
             </p>
           </div>
-        ) : isMasterUser ? (
+        ) : (isAdminUser || isMasterUser) ? (
           <div key={`bots-wrap-${server?.id || server?.ip || 'none'}`} style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
             {server && (
               <VmBotsSection
@@ -343,7 +374,10 @@ export function WorkspaceViewRouter() {
           server={server} 
           currentUser={currentUser}
           doAction={doAction} 
-          onSwitchServer={() => handleSwitchServer(serverList[0])}
+          onSwitchServer={() => {
+            const prod = serverList.find(s => isOracleProdNode(s)) || serverList[0]
+            if (prod) handleSwitchServer(prod)
+          }}
         />
       )}
 

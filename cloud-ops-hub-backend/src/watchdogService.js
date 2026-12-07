@@ -40,12 +40,18 @@ function sendWhatsApp(text) {
     return Promise.resolve({ success: false, error: 'Credenciais CallMeBot não configuradas no cofre.' });
   }
   const encodedText = encodeURIComponent(text);
-  const url = `https://api.callmebot.com/whatsapp.php?phone=${phone}&text=${encodedText}&apikey=${apiKey}`;
+  const url = `https://api.callmebot.com/whatsapp.php?phone=${encodeURIComponent(phone)}&text=${encodedText}&apikey=${encodeURIComponent(apiKey)}`;
 
   return new Promise((resolve) => {
-    https.get(url, (res) => {
+    const req = https.get(url, { timeout: 8000 }, (res) => {
+      res.resume();
       resolve({ success: true });
-    }).on('error', (err) => {
+    });
+    req.on('timeout', () => {
+      req.destroy();
+      resolve({ success: false, error: 'Timeout CallMeBot' });
+    });
+    req.on('error', (err) => {
       console.error('[Watchdog] Erro ao enviar WhatsApp:', err.message);
       resolve({ success: false, error: err.message });
     });
@@ -253,15 +259,30 @@ async function runHealthCheck() {
   }
 }
 
+let watchdogStartupTimer = null;
+
 // Inicia o ciclo de monitoramento do Watchdog
 function startWatchdog(intervalMinutes = 3) {
-  if (watchdogInterval) clearInterval(watchdogInterval);
+  stopWatchdog();
 
   console.log(`[Watchdog] Iniciado monitoramento automático com Auto-Cura a cada ${intervalMinutes} minutos.`);
   // Executa uma vez no início após 10s
-  setTimeout(runHealthCheck, 10000);
+  watchdogStartupTimer = setTimeout(runHealthCheck, 10000);
+  if (watchdogStartupTimer.unref) watchdogStartupTimer.unref();
 
   watchdogInterval = setInterval(runHealthCheck, intervalMinutes * 60 * 1000);
+  if (watchdogInterval.unref) watchdogInterval.unref();
+}
+
+function stopWatchdog() {
+  if (watchdogStartupTimer) {
+    clearTimeout(watchdogStartupTimer);
+    watchdogStartupTimer = null;
+  }
+  if (watchdogInterval) {
+    clearInterval(watchdogInterval);
+    watchdogInterval = null;
+  }
 }
 
 function getWatchdogStatus() {
@@ -279,6 +300,7 @@ async function testAlert() {
 
 module.exports = {
   startWatchdog,
+  stopWatchdog,
   getWatchdogStatus,
   runHealthCheck,
   testAlert

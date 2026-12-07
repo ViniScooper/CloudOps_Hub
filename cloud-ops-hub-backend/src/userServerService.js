@@ -1,16 +1,23 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { encrypt, decrypt } = require('./crypto');
 const db = require('./db');
+const { writeJsonAtomic } = require('./storageHelper');
+const { assertSafePort, isBlockedTargetHost, isValidHostOrDomain } = require('./security');
 
-const SERVERS_FILE = path.join(__dirname, '..', 'database', 'user_servers.json');
+function getServersFile() {
+  const baseDir = process.env.CLOUDOPS_DATA_DIR || path.join(__dirname, '..', 'database');
+  return path.join(baseDir, 'user_servers.json');
+}
 
-// Lê servidores salvos em JSON
 function loadServersJson() {
+  const file = getServersFile();
   try {
-    if (fs.existsSync(SERVERS_FILE)) {
-      const data = fs.readFileSync(SERVERS_FILE, 'utf8');
-      return JSON.parse(data);
+    if (fs.existsSync(file)) {
+      const data = fs.readFileSync(file, 'utf8');
+      const parsed = JSON.parse(data);
+      return Array.isArray(parsed) ? parsed : [];
     }
   } catch (err) {
     console.error('Erro ao ler user_servers.json:', err.message);
@@ -18,38 +25,67 @@ function loadServersJson() {
   return [];
 }
 
-// Salva servidores em JSON atomicamente
 function saveServersJson(list) {
   try {
-    const { writeJsonAtomic } = require('./storageHelper');
-    writeJsonAtomic(SERVERS_FILE, list);
+    writeJsonAtomic(getServersFile(), list);
   } catch (err) {
     console.error('Erro ao salvar user_servers.json:', err.message);
   }
 }
 
-// Adiciona um novo servidor com chave SSH criptografada em AES-256
-async function addServer({ userId, name, ip, port = 22, user = 'ubuntu', privateKey, provider = 'VPS / Nuvem Própria' }) {
-  if (!userId || !ip || !privateKey) {
-    throw new Error('Usuário, IP e chave SSH são obrigatórios.');
+async function addServer({ userId, name, ip, port, user = 'ubuntu', privateKey, provider = 'VPS / Nuvem Própria' }) {
+  if (!userId || typeof ip !== 'string' || typeof privateKey !== 'string') {
+    const err = new Error('Usuário, IP e chave SSH são obrigatórios.');
+    err.statusCode = 400;
+    throw err;
   }
 
   const cleanIp = ip.trim();
-  const cleanUser = user.trim();
-  const cleanName = name ? name.trim() : `Servidor (${cleanIp})`;
-  const serverId = 'srv-' + Date.now();
+  const cleanKey = privateKey.trim();
+  if (!cleanIp || !cleanKey) {
+    const err = new Error('Usuário, IP e chave SSH são obrigatórios.');
+    err.statusCode = 400;
+    throw err;
+  }
 
-  // Criptografa a chave privada com AES-256-GCM
-  const encryptedPayload = encrypt(privateKey.trim());
+  if (!isValidHostOrDomain(cleanIp)) {
+    const err = new Error('Endereço IP ou domínio inválido.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (await isBlockedTargetHost(cleanIp)) {
+    const err = new Error('Endereço IP/host não permitido para servidor de usuário (infraestrutura interna, loopback ou privado).');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const safePort = assertSafePort(port === undefined ? 22 : port);
+  if (user !== undefined && user !== null && typeof user !== 'string') {
+    const err = new Error('Nome de usuário SSH inválido.');
+    err.statusCode = 400;
+    throw err;
+  }
+  const cleanUser = String(user || 'ubuntu').trim();
+  if (!/^[a-zA-Z0-9._-]{1,64}$/.test(cleanUser)) {
+    const err = new Error('Nome de usuário SSH inválido.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanName = typeof name === 'string' && name.trim() ? name.trim().slice(0, 100) : `Servidor (${cleanIp})`;
+  const serverId = 'srv-' + Date.now() + '-' + crypto.randomBytes(3).toString('hex');
+
+  const encryptedPayload = encrypt(cleanKey);
 
   const serverRecord = {
     id: serverId,
     userId,
     name: cleanName,
     ip: cleanIp,
-    port: parseInt(port, 10) || 22,
+    port: safePort,
     user: cleanUser,
-    provider,
+    provider: String(provider || 'VPS / Nuvem Própria').trim(),
     status: 'Conectado',
     encryptedKey: encryptedPayload.encrypted,
     iv: encryptedPayload.iv,
@@ -57,102 +93,143 @@ async function addServer({ userId, name, ip, port = 22, user = 'ubuntu', private
     createdAt: new Date().toISOString()
   };
 
-  // 1. Tenta salvar no MySQL
+  // Sincronização opcional com Oracle ATP (ORDS)
   try {
-    await db.query(`
-      CREATE TABLE IF NOT EXISTS user_servers (
-        id VARCHAR(36) PRIMARY KEY,
-        user_id VARCHAR(36) NOT NULL,
-        name VARCHAR(100) NOT NULL,
-        ip VARCHAR(45) NOT NULL,
-        port INT DEFAULT 22,
-        user VARCHAR(50) DEFAULT 'ubuntu',
-        provider VARCHAR(100) DEFAULT 'VPS',
-        encrypted_key TEXT NOT NULL,
-        iv VARCHAR(64) NOT NULL,
-        tag VARCHAR(64) NOT NULL,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      )
-    `);
-
-    await db.query(`
-      INSERT INTO user_servers (id, user_id, name, ip, port, user, provider, encrypted_key, iv, tag)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `, [serverId, userId, cleanName, cleanIp, parseInt(port, 10) || 22, cleanUser, provider, encryptedPayload.encrypted, encryptedPayload.iv, encryptedPayload.tag]);
+    await db.executeOracleSql(
+      `MERGE INTO user_servers tgt
+       USING (SELECT :id AS id, :userId AS user_id, :name AS name, :ip AS ip, :port AS port, :sshUser AS ssh_user, :provider AS provider, :encKey AS encrypted_key, :iv AS iv, :tag AS tag FROM DUAL) src
+       ON (tgt.id = src.id)
+       WHEN NOT MATCHED THEN
+         INSERT (id, user_id, name, ip, port, ssh_user, provider, encrypted_key, iv, tag)
+         VALUES (src.id, src.user_id, src.name, src.ip, src.port, src.ssh_user, src.provider, src.encrypted_key, src.iv, src.tag)`,
+      {
+        id: serverId,
+        userId,
+        name: cleanName,
+        ip: cleanIp,
+        port: safePort,
+        sshUser: cleanUser,
+        provider: serverRecord.provider,
+        encKey: encryptedPayload.encrypted,
+        iv: encryptedPayload.iv,
+        tag: encryptedPayload.tag
+      }
+    );
   } catch (err) {
-    console.warn('[UserServerService] Aviso ao persistir no MySQL (usando JSON):', err.message);
+    console.warn('[UserServerService] Aviso ao persistir no Oracle ATP (usando JSON):', err.message);
   }
 
-  // 2. Persiste no arquivo JSON
   const list = loadServersJson();
   list.push(serverRecord);
   saveServersJson(list);
 
-  // Retorna dados seguros sem a chave criptografada
   return {
     id: serverId,
     name: cleanName,
     ip: cleanIp,
-    port: parseInt(port, 10) || 22,
+    port: safePort,
     user: cleanUser,
-    provider,
+    provider: serverRecord.provider,
     status: 'Conectado',
     createdAt: serverRecord.createdAt
   };
 }
 
-// Lista os servidores do usuário autenticado (nunca expõe a chave privada)
 async function listUserServers(userId) {
   if (!userId) return [];
 
-  // Tenta buscar no MySQL
+  const list = loadServersJson();
+  const mapped = list
+    .filter((s) => s.userId === userId)
+    .map((s) => ({
+      id: s.id,
+      name: s.name,
+      ip: s.ip,
+      port: s.port,
+      user: s.user,
+      provider: s.provider,
+      status: s.status || 'Configured',
+      createdAt: s.createdAt
+    }));
+
+  if (mapped.length > 0) return mapped;
+
   try {
-    const rows = await db.query('SELECT id, name, ip, port, user, provider, created_at FROM user_servers WHERE user_id = ? ORDER BY created_at DESC', [userId]);
+    const rows = await db.executeOracleSql(
+      'SELECT id, name, ip, port, ssh_user, provider, created_at FROM user_servers WHERE user_id = :userId ORDER BY created_at DESC',
+      { userId }
+    );
     if (Array.isArray(rows) && rows.length > 0) {
-      return rows.map(r => ({
-        id: r.id,
-        name: r.name,
-        ip: r.ip,
-        port: r.port,
-        user: r.user,
-        provider: r.provider,
-        status: 'Healthy',
-        createdAt: r.created_at
+      return rows.map((r) => ({
+        id: r.id || r.ID,
+        name: r.name || r.NAME,
+        ip: r.ip || r.IP,
+        port: r.port || r.PORT || 22,
+        user: r.ssh_user || r.SSH_USER || r.user || 'ubuntu',
+        provider: r.provider || r.PROVIDER,
+        status: 'Configured',
+        createdAt: r.created_at || r.CREATED_AT
       }));
     }
   } catch {}
 
-  // Fallback para JSON
-  const list = loadServersJson();
-  return list.filter(s => s.userId === userId).map(s => ({
-    id: s.id,
-    name: s.name,
-    ip: s.ip,
-    port: s.port,
-    user: s.user,
-    provider: s.provider,
-    status: 'Healthy',
-    createdAt: s.createdAt
-  }));
+  return [];
 }
 
-// Remove um servidor do usuário
+function getUserServerById(userId, serverId) {
+  if (!userId || !serverId) return null;
+  const list = loadServersJson();
+  const found = list.find((s) => s.id === serverId && s.userId === userId);
+  if (!found) return null;
+  return {
+    id: found.id,
+    userId: found.userId,
+    name: found.name,
+    ip: found.ip,
+    port: Number(found.port) || 22,
+    user: found.user || 'ubuntu',
+    provider: found.provider,
+    createdAt: found.createdAt
+  };
+}
+
 async function deleteUserServer(userId, serverId) {
+  const list = loadServersJson();
+  const existing = list.find((s) => s.id === serverId);
+  if (!existing) {
+    return {
+      success: false,
+      deleted: false,
+      statusCode: 404,
+      error: 'Servidor não encontrado.'
+    };
+  }
+  if (existing.userId !== userId) {
+    return {
+      success: false,
+      deleted: false,
+      statusCode: 403,
+      error: 'Permissão negada para remover servidor de outro usuário.'
+    };
+  }
+
   try {
-    await db.query('DELETE FROM user_servers WHERE id = ? AND user_id = ?', [serverId, userId]);
+    await db.executeOracleSql(
+      'DELETE FROM user_servers WHERE id = :serverId AND user_id = :userId',
+      { serverId, userId }
+    );
   } catch {}
 
-  const list = loadServersJson();
-  const updated = list.filter(s => !(s.id === serverId && s.userId === userId));
+  const updated = list.filter((s) => !(s.id === serverId && s.userId === userId));
   saveServersJson(updated);
 
-  return { success: true };
+  return { success: true, deleted: updated.length < list.length };
 }
 
-// Descriptografa a chave para operações SSH internas do backend
 function getDecryptedServerKey(serverId, userId) {
+  if (!serverId) return null;
   const list = loadServersJson();
-  const found = list.find(s => s.id === serverId && (userId ? s.userId === userId : true));
+  const found = list.find((s) => s.id === serverId && (userId ? s.userId === userId : true));
   if (!found || !found.encryptedKey) return null;
 
   try {
@@ -166,6 +243,7 @@ function getDecryptedServerKey(serverId, userId) {
 module.exports = {
   addServer,
   listUserServers,
+  getUserServerById,
   deleteUserServer,
   getDecryptedServerKey
 };

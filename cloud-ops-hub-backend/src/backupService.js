@@ -1,5 +1,6 @@
 const { runRemoteSsh } = require('./deployService');
 const { getCoreSecretSync } = require('./secretProvider');
+const { shellQuote } = require('./security');
 
 function getMysqlPassword() {
   return getCoreSecretSync('MYSQL_ROOT_PASSWORD', process.env.DB_PASS || '');
@@ -12,8 +13,12 @@ async function createBackup() {
   const backupDir = '/home/ubuntu/backups';
   const dbPass = getMysqlPassword();
 
+  if (!dbPass) {
+    throw new Error('MYSQL_ROOT_PASSWORD não configurado no cofre.');
+  }
+
   // Cria diretório se não existir, gera dump e compacta em gzip em tempo real
-  const cmd = `mkdir -p ${backupDir} && docker exec boteco_db sh -c 'MYSQL_PWD="${dbPass}" mysqldump -u root --single-transaction --quick --routines --triggers --databases restaurante furdunco_db 2>/dev/null' | gzip -9 > ${backupDir}/${filename} && ls -lh ${backupDir}/${filename}`;
+  const cmd = `mkdir -p ${backupDir} && docker exec -e MYSQL_PWD=${shellQuote(dbPass)} boteco_db mysqldump -u root --single-transaction --quick --routines --triggers --databases restaurante furdunco_db 2>/dev/null | gzip -9 > ${backupDir}/${filename} && ls -lh ${backupDir}/${filename}`;
 
   const res = await runRemoteSsh(cmd);
 

@@ -18,6 +18,7 @@ import {
   Bug
 } from 'lucide-react'
 import { getApiUrl } from '../lib/api'
+import { isMicroNode, isS23Node } from '../lib/nodeCapabilities'
 
 interface ContainerInfo {
   name: string
@@ -36,8 +37,8 @@ const DEFAULT_CONTAINERS: ContainerInfo[] = [
 ]
 
 export function LiveContainerLogs({ server, doAction }: { server?: any; doAction?: (msg: string) => void }) {
-  const isS23 = server?.id === 's23fe-homelab' || server?.name?.includes('S23')
-  const isMicro = server?.id === 'oracle-micro-02' || server?.ip === '137.131.187.54' || server?.name === 'cloudops-micro-02'
+  const isS23 = isS23Node(server)
+  const isMicro = isMicroNode(server)
   const initialList = isS23
     ? []
     : isMicro
@@ -54,19 +55,23 @@ export function LiveContainerLogs({ server, doAction }: { server?: any; doAction
   const [copied, setCopied] = useState<boolean>(false)
 
   const terminalRef = useRef<HTMLDivElement>(null)
+  const logsAbortRef = useRef<AbortController | null>(null)
+  const requestEpochRef = useRef<number>(0)
 
   // Buscar lista de containers da VM selecionada
-  const fetchContainers = async () => {
-    if (isS23) {
+  const fetchContainers = async (signal?: AbortSignal) => {
+    if (isS23 || !server) {
       setContainers([])
       setSelectedContainer('')
       return
     }
     try {
-      const ipParam = server?.ip ? `?ip=${encodeURIComponent(server.ip)}` : ''
-      const res = await fetch(getApiUrl(`/api/docker/containers${ipParam}`))
+      const ipParam = server?.ip ? `?ip=${encodeURIComponent(server.ip)}` : '?ip='
+      const serverParam = server?.id ? `&serverId=${encodeURIComponent(server.id)}` : ''
+      const res = await fetch(getApiUrl(`/api/docker/containers${ipParam}${serverParam}`), { signal })
+      if (signal?.aborted) return
       if (res.ok) {
-        const data = await res.json()
+        const data = await res.json().catch(() => ({}))
         if (data.containers && Array.isArray(data.containers) && data.containers.length > 0) {
           const mapped = data.containers.map((c: any) => ({
             name: c.name || c.Names || '',
@@ -88,14 +93,22 @@ export function LiveContainerLogs({ server, doAction }: { server?: any; doAction
 
   // Buscar logs do container selecionado na VM correta (com timeout + 1 retry automático)
   const fetchLogs = async (silent = false) => {
-    if (!selectedContainer) return
+    if (isS23 || !selectedContainer || !server) return
+    logsAbortRef.current?.abort()
+    const outerController = new AbortController()
+    logsAbortRef.current = outerController
+    const epoch = ++requestEpochRef.current
+
     if (!silent) setLoading(true)
 
     const ipParam = server?.ip ? `&ip=${encodeURIComponent(server.ip)}` : ''
-    const url = getApiUrl(`/api/docker/logs/${encodeURIComponent(selectedContainer)}?tail=${tailLines}${ipParam}`)
+    const serverParam = server?.id ? `&serverId=${encodeURIComponent(server.id)}` : ''
+    const url = getApiUrl(`/api/docker/logs/${encodeURIComponent(selectedContainer)}?tail=${tailLines}${ipParam}${serverParam}`)
 
     const attemptFetch = async () => {
       const controller = new AbortController()
+      const onOuterAbort = () => controller.abort()
+      outerController.signal.addEventListener('abort', onOuterAbort, { once: true })
       const timer = setTimeout(() => controller.abort(), 12000)
       try {
         const res = await fetch(url, { signal: controller.signal })
@@ -108,6 +121,7 @@ export function LiveContainerLogs({ server, doAction }: { server?: any; doAction
         return data
       } finally {
         clearTimeout(timer)
+        outerController.signal.removeEventListener('abort', onOuterAbort)
       }
     }
 
@@ -115,45 +129,55 @@ export function LiveContainerLogs({ server, doAction }: { server?: any; doAction
       let data: any
       try {
         data = await attemptFetch()
-      } catch {
+      } catch (firstErr: any) {
+        if (outerController.signal.aborted) return
         await new Promise(r => setTimeout(r, 700))
+        if (outerController.signal.aborted) return
         data = await attemptFetch()
       }
 
+      if (outerController.signal.aborted || epoch !== requestEpochRef.current) return
       if (data?.success && typeof data.logs === 'string') {
         setRawLogs(data.logs)
       } else if (data?.error) {
         setRawLogs(`[ERRO AO BUSCAR LOGS]: ${data.error}`)
       }
     } catch (err: any) {
+      if (outerController.signal.aborted || epoch !== requestEpochRef.current) return
       if (!silent || !rawLogs) {
         setRawLogs(`[FALHA DE REDE]: ${err?.name === 'AbortError' ? 'Timeout ao conectar no túnel da VM (12s)' : err.message}`)
       }
     } finally {
-      if (!silent) setLoading(false)
+      if (!outerController.signal.aborted && !silent) setLoading(false)
     }
   }
 
   useEffect(() => {
-    fetchContainers()
-  }, [server?.id, server?.ip])
+    const controller = new AbortController()
+    fetchContainers(controller.signal)
+    return () => controller.abort()
+  }, [server?.id, server?.ip, isS23])
 
   useEffect(() => {
     fetchLogs()
-  }, [selectedContainer, tailLines, server?.id, server?.ip])
+    return () => {
+      logsAbortRef.current?.abort()
+    }
+  }, [selectedContainer, tailLines, server?.id, server?.ip, isS23])
 
   // Timer para Auto-Refresh
   useEffect(() => {
-    let timer: any = null
-    if (autoRefresh) {
+    let timer: ReturnType<typeof setInterval> | null = null
+    if (autoRefresh && !isS23) {
       timer = setInterval(() => {
         fetchLogs(true)
       }, 5000)
     }
     return () => {
       if (timer) clearInterval(timer)
+      logsAbortRef.current?.abort()
     }
-  }, [autoRefresh, selectedContainer, tailLines])
+  }, [autoRefresh, selectedContainer, tailLines, server?.id, server?.ip, isS23])
 
   const scrollToBottom = () => {
     if (terminalRef.current) {

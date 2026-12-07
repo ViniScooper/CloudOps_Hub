@@ -3,6 +3,8 @@
 import React, { useState, useEffect } from 'react'
 import { KeyRound, Eye, EyeOff, Plus, Save, RotateCcw, ShieldCheck, Trash2, Folder, Server, Check } from 'lucide-react'
 import { getApiUrl } from '../lib/api'
+import { getEnvVarsStorageKey, isMicroNode, isS23Node, nodeHasCapability } from '../lib/nodeCapabilities'
+import { isAdminOrMaster } from '../context/WorkspaceContext'
 
 interface EnvManagerViewProps {
   server: any
@@ -119,10 +121,11 @@ const WORKER_PROJECTS: ProjectConfig[] = [
 ]
 
 export function EnvManagerView({ server, currentUser, doAction, onConnect }: EnvManagerViewProps) {
-  const isMaster = (currentUser?.email || '').trim().toLowerCase() === 'vviniciuslourenco@gmail.com'
-  const isS23 = server?.id === 's23fe-homelab' || server?.name?.includes('S23')
-  const isWorker = isS23 || server?.id === 'oracle-micro-02' || server?.ip === '137.131.187.54' || server?.name === 'cloudops-micro-02'
-  
+  const isMaster = isAdminOrMaster(currentUser)
+  const isS23 = isS23Node(server)
+  const isWorker = isMicroNode(server)
+  const canUseEnv = nodeHasCapability(server, 'env') && !isS23
+
   const guestProjects: ProjectConfig[] = [
     {
       id: `app_${server?.id || 'main'}`,
@@ -151,8 +154,9 @@ export function EnvManagerView({ server, currentUser, doAction, onConnect }: Env
   const currentProject = availableProjects.find(p => p.id === selectedProjectId) || availableProjects[0]
 
   const [envVars, setEnvVars] = useState<any[]>(() => {
+    if (isS23) return []
     if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem(`cloudops_env_vars_${currentProject.id}`)
+      const saved = localStorage.getItem(getEnvVarsStorageKey(server, currentProject.id))
       if (saved) {
         try {
           const parsed = JSON.parse(saved)
@@ -164,23 +168,28 @@ export function EnvManagerView({ server, currentUser, doAction, onConnect }: Env
   })
 
   const fetchEnv = async (projectId: string) => {
+    if (!server || !canUseEnv) {
+      setEnvVars([])
+      return
+    }
     setIsLoading(true)
     const targetProj = availableProjects.find(p => p.id === projectId) || currentProject
+    const envStorageKey = getEnvVarsStorageKey(server, projectId)
     try {
       const ipParam = server?.ip ? `&ip=${encodeURIComponent(server.ip)}` : ''
-      const res = await fetch(getApiUrl(`/api/env?project=${encodeURIComponent(projectId)}${ipParam}`))
-      const data = await res.json()
-      if (data.envVars && Array.isArray(data.envVars) && data.envVars.length > 0) {
+      const serverParam = server?.id ? `&serverId=${encodeURIComponent(server.id)}` : ''
+      const res = await fetch(getApiUrl(`/api/env?project=${encodeURIComponent(projectId)}${ipParam}${serverParam}`))
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.envVars && Array.isArray(data.envVars) && data.envVars.length > 0) {
         setEnvVars(data.envVars)
         if (typeof window !== 'undefined') {
-          localStorage.setItem(`cloudops_env_vars_${projectId}`, JSON.stringify(data.envVars))
+          localStorage.setItem(envStorageKey, JSON.stringify(data.envVars))
         }
       } else {
         setEnvVars(targetProj.defaultEnvs)
       }
     } catch (e) {
-      // Fallback para os dados locais do projeto
-      const saved = typeof window !== 'undefined' ? localStorage.getItem(`cloudops_env_vars_${projectId}`) : null
+      const saved = typeof window !== 'undefined' ? localStorage.getItem(envStorageKey) : null
       if (saved) {
         try { setEnvVars(JSON.parse(saved)) } catch { setEnvVars(targetProj.defaultEnvs) }
       } else {
@@ -194,19 +203,48 @@ export function EnvManagerView({ server, currentUser, doAction, onConnect }: Env
   // Carrega ao mudar o projeto selecionado
   const handleSelectProject = (id: string) => {
     setSelectedProjectId(id)
-    fetchEnv(id)
   }
 
   useEffect(() => {
-    setSelectedProjectId(availableProjects[0].id)
-    fetchEnv(availableProjects[0].id)
-  }, [server?.id, server?.ip])
+    const firstId = availableProjects[0].id
+    setSelectedProjectId(firstId)
+  }, [server?.id, isWorker, isMaster])
 
   useEffect(() => {
-    if (server?.ip) {
-      fetchEnv(selectedProjectId)
+    if (!server || !canUseEnv) {
+      setEnvVars([])
+      return
     }
-  }, [server?.ip, selectedProjectId])
+    const activeId = availableProjects.some(p => p.id === selectedProjectId)
+      ? selectedProjectId
+      : availableProjects[0].id
+    fetchEnv(activeId)
+  }, [server?.id, server?.ip, selectedProjectId, canUseEnv])
+
+  if (isS23) {
+    return (
+      <div>
+        <div className="section-heading">
+          <div>
+            <h2 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <KeyRound size={20} style={{ color: '#20d6c7' }} />
+              Cofre de Segredos — Nó Edge Isolado
+            </h2>
+            <p>Nó selecionado: {server?.name} ({server?.ip} · SSH :18022)</p>
+          </div>
+        </div>
+        <div className="panel" style={{ padding: '48px 24px', textAlign: 'center', marginTop: '16px', borderColor: 'rgba(16, 185, 129, 0.25)', background: 'linear-gradient(145deg, #0d1815, #080c0e)' }}>
+          <div style={{ width: '56px', height: '56px', borderRadius: '50%', background: 'rgba(16, 185, 129, 0.1)', display: 'grid', placeItems: 'center', margin: '0 auto 16px', color: '#10b981' }}>
+            <KeyRound size={28} />
+          </div>
+          <h3 style={{ margin: '0 0 8px', fontSize: '17px', color: '#edf4f2' }}>Galaxy S23 FE — Cofre OCI Vault Isolado</h3>
+          <p style={{ margin: '0 auto', fontSize: '12.5px', color: '#8fa4a8', maxWidth: '520px', lineHeight: 1.6 }}>
+            Variáveis de ambiente dos projetos Oracle Prod e do worker <b>auto_apply_bot</b> não estão vinculadas ao nó Edge <b>s23fe-homelab</b>. Selecione uma VM Oracle para editar segredos do cofre.
+          </p>
+        </div>
+      </div>
+    )
+  }
 
   if (!server) {
     return (
@@ -241,7 +279,7 @@ export function EnvManagerView({ server, currentUser, doAction, onConnect }: Env
     setEnvVars(prev => {
       const updated = prev.map((item, idx) => idx === index ? { ...item, value: val } : item)
       if (typeof window !== 'undefined') {
-        localStorage.setItem(`cloudops_env_vars_${currentProject.id}`, JSON.stringify(updated))
+        localStorage.setItem(getEnvVarsStorageKey(server, currentProject.id), JSON.stringify(updated))
       }
       return updated
     })
@@ -251,7 +289,7 @@ export function EnvManagerView({ server, currentUser, doAction, onConnect }: Env
     setEnvVars(prev => {
       const updated = prev.filter((_, idx) => idx !== index)
       if (typeof window !== 'undefined') {
-        localStorage.setItem(`cloudops_env_vars_${currentProject.id}`, JSON.stringify(updated))
+        localStorage.setItem(getEnvVarsStorageKey(server, currentProject.id), JSON.stringify(updated))
       }
       return updated
     })
@@ -270,7 +308,7 @@ export function EnvManagerView({ server, currentUser, doAction, onConnect }: Env
     setEnvVars(prev => {
       const updated = [...prev, newEntry]
       if (typeof window !== 'undefined') {
-        localStorage.setItem(`cloudops_env_vars_${currentProject.id}`, JSON.stringify(updated))
+        localStorage.setItem(getEnvVarsStorageKey(server, currentProject.id), JSON.stringify(updated))
       }
       return updated
     })
@@ -281,21 +319,29 @@ export function EnvManagerView({ server, currentUser, doAction, onConnect }: Env
   }
 
   const saveVariables = async () => {
+    if (!canUseEnv) {
+      doAction('Ação não suportada neste nó.')
+      return
+    }
     setIsSaving(true)
     doAction(`Salvando .env e reiniciando container ${currentProject.containerName} na VM...`)
     try {
       if (typeof window !== 'undefined') {
-        localStorage.setItem(`cloudops_env_vars_${currentProject.id}`, JSON.stringify(envVars))
+        localStorage.setItem(getEnvVarsStorageKey(server, currentProject.id), JSON.stringify(envVars))
       }
       const res = await fetch(getApiUrl('/api/env'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project: currentProject.id, envVars, ip: server?.ip })
+        body: JSON.stringify({ project: currentProject.id, envVars, ip: server?.ip, serverId: server?.id })
       })
-      const data = await res.json()
-      doAction(`✅ ${data.message || `Variáveis aplicadas no container ${currentProject.containerName}!`}`)
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.success !== false) {
+        doAction(`✅ ${data.message || `Variáveis aplicadas no container ${currentProject.containerName}!`}`)
+      } else {
+        doAction(`Erro ao salvar variáveis: ${data.error || `HTTP ${res.status}`}`)
+      }
     } catch (e: any) {
-      doAction(`Variáveis salvas localmente! (Servidor: ${e.message})`)
+      doAction(`Erro ao salvar no servidor: ${e.message}`)
     } finally {
       setIsSaving(false)
     }

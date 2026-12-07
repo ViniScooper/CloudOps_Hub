@@ -77,6 +77,7 @@ export function VmScraper({
           ip: cloudVmIp,
           port: 22,
           user: 'ubuntu',
+          serverId: 'oracle-micro-02',
           privateKey: sshKeyToUse,
           command: 'systemctl is-active cloudops-scraper.service && cat /home/ubuntu/cloudops-scraper/state.json'
         })
@@ -132,11 +133,16 @@ export function VmScraper({
           ip: cloudVmIp,
           port: 22,
           user: 'ubuntu',
+          serverId: 'oracle-micro-02',
           privateKey: sshKeyToUse,
           command: cmd
         })
       })
-      const data = await res.json()
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || data.success === false || data.error) {
+        doAction(`Erro ao controlar robô na nuvem: ${data.error || data.output || `HTTP ${res.status}`}`)
+        return
+      }
       if (start) {
         doAction('🚀 Robô na nuvem ativado com sucesso em cloudops-micro-02!')
       } else {
@@ -161,12 +167,13 @@ export function VmScraper({
           ip: cloudVmIp,
           port: 22,
           user: 'ubuntu',
+          serverId: 'oracle-micro-02',
           privateKey: sshKeyToUse,
           command: 'cat /home/ubuntu/cloudops-scraper/keys/arm_vm_key'
         })
       })
-      const data = await res.json()
-      if (data.output && data.output.includes('PRIVATE KEY')) {
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.success !== false && data.output && data.output.includes('PRIVATE KEY')) {
         const element = document.createElement('a')
         const file = new Blob([data.output.trim()], { type: 'text/plain' })
         element.href = URL.createObjectURL(file)
@@ -326,12 +333,17 @@ export function VmScraper({
                 onClick={async () => {
                   doAction('Disparando teste de WhatsApp...')
                   try {
-                    await fetch(getApiUrl('/api/oracle/scraper/test-whatsapp'), {
+                    const res = await fetch(getApiUrl('/api/oracle/scraper/test-whatsapp'), {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
                       body: '{}'
                     })
-                    doAction('Notificação enviada para o seu WhatsApp! 📲')
+                    const data = await res.json().catch(() => ({}))
+                    if (res.ok && data.success !== false) {
+                      doAction('Notificação enviada para o seu WhatsApp! 📲')
+                    } else {
+                      doAction(`Erro ao testar WhatsApp: ${data.error || `HTTP ${res.status}`}`)
+                    }
                   } catch (e: any) {
                     doAction('Erro ao testar WhatsApp: ' + e.message)
                   }
@@ -537,8 +549,15 @@ export function VmScraper({
                   onClick={async () => {
                     setScraperLoading(true)
                     try {
-                      await fetch(getApiUrl('/api/oracle/scraper/stop'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
-                      doAction('Scraper local interrompido.')
+                      const res = await fetch(getApiUrl('/api/oracle/scraper/stop'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+                      const data = await res.json().catch(() => ({}))
+                      if (res.ok && data.success !== false) {
+                        doAction('Scraper local interrompido.')
+                      } else {
+                        doAction(`Erro ao parar scraper: ${data.error || `HTTP ${res.status}`}`)
+                      }
+                    } catch (e: any) {
+                      doAction('Erro ao parar scraper: ' + e.message)
                     } finally {
                       setScraperLoading(false)
                     }
@@ -553,8 +572,15 @@ export function VmScraper({
                   onClick={async () => {
                     setScraperLoading(true)
                     try {
-                      await fetch(getApiUrl('/api/oracle/scraper/start'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
-                      doAction('Robô Scraper local iniciado!')
+                      const res = await fetch(getApiUrl('/api/oracle/scraper/start'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+                      const data = await res.json().catch(() => ({}))
+                      if (res.ok && data.success !== false) {
+                        doAction('Robô Scraper local iniciado!')
+                      } else {
+                        doAction(`Erro ao iniciar scraper: ${data.error || `HTTP ${res.status}`}`)
+                      }
+                    } catch (e: any) {
+                      doAction('Erro ao iniciar scraper: ' + e.message)
                     } finally {
                       setScraperLoading(false)
                     }
@@ -569,8 +595,13 @@ export function VmScraper({
                 onClick={async () => {
                   doAction('Disparando mensagem de teste para o WhatsApp...')
                   try {
-                    await fetch(getApiUrl('/api/oracle/scraper/test-whatsapp'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
-                    doAction('Notificação enviada para o seu WhatsApp! 📲')
+                    const res = await fetch(getApiUrl('/api/oracle/scraper/test-whatsapp'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+                    const data = await res.json().catch(() => ({}))
+                    if (res.ok && data.success !== false) {
+                      doAction('Notificação enviada para o seu WhatsApp! 📲')
+                    } else {
+                      doAction(`Erro ao testar: ${data.error || `HTTP ${res.status}`}`)
+                    }
                   } catch (e: any) {
                     doAction('Erro ao testar: ' + e.message)
                   }

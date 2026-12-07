@@ -1,17 +1,40 @@
 // ============================================================
 // cloud-ops-hub-backend/src/db.js
 // Conector de Dados Oficial: Oracle Autonomous Database (ORDS REST)
-// Criptografia nativa em repouso (TDE) + Guardião Anti-Sono automático
 // ============================================================
 
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
+const { writeJsonAtomic } = require('./storageHelper');
 
-// Configurações do Oracle Autonomous Database (ORDS) — estritamente via variáveis de ambiente
-const ORDS_HOST = process.env.ORDS_HOST || '';
-const ORDS_PATH = process.env.ORDS_PATH || '/ords/admin/_/sql';
-const ORDS_AUTH = process.env.ORDS_AUTH || '';
+function getOrdsConfig() {
+  return {
+    host: process.env.ORDS_HOST || '',
+    path: process.env.ORDS_PATH || '/ords/admin/_/sql',
+    auth: process.env.ORDS_AUTH || ''
+  };
+}
+
+function getDataDir() {
+  const dir = process.env.CLOUDOPS_DATA_DIR || path.join(__dirname, '..', 'database');
+  if (!fs.existsSync(dir)) {
+    try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+  }
+  return dir;
+}
+
+function getUsersFile() {
+  return path.join(getDataDir(), 'users.json');
+}
+
+function getRequestsFile() {
+  return path.join(getDataDir(), 'access_requests.json');
+}
+
+function getUserServersFile() {
+  return path.join(getDataDir(), 'user_servers.json');
+}
 
 function bindOracleSql(sqlText, binds = {}) {
   if (!binds || typeof binds !== 'object' || Array.isArray(binds)) return sqlText;
@@ -25,26 +48,30 @@ function bindOracleSql(sqlText, binds = {}) {
   });
 }
 
-// Diretório de dados local (Fallback seguro caso ocorra indisponibilidade de rede)
-const DATA_DIR = path.join(__dirname, '..', 'database');
-if (!fs.existsSync(DATA_DIR)) {
-  try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch {}
+function convertPositionalParams(sqlText, params = []) {
+  if (!Array.isArray(params) || params.length === 0) {
+    return { sql: sqlText, binds: {} };
+  }
+  let idx = 0;
+  const binds = {};
+  const sql = String(sqlText).replace(/\?/g, () => {
+    const key = `p${idx}`;
+    binds[key] = params[idx];
+    idx++;
+    return `:${key}`;
+  });
+  return { sql, binds };
 }
 
-const USERS_FILE = path.join(DATA_DIR, 'users.json');
-const REQUESTS_FILE = path.join(DATA_DIR, 'access_requests.json');
-
-/**
- * Executa uma instrução SQL no Oracle Autonomous Database via ORDS REST API
- */
 async function executeOracleSql(sqlText, binds = {}) {
-  if (!ORDS_HOST || !ORDS_AUTH) {
+  const ords = getOrdsConfig();
+  if (!ords.host || !ords.auth) {
     return null;
   }
   const boundSql = bindOracleSql(sqlText, binds);
   return new Promise((resolve) => {
     try {
-      const url = new URL(ORDS_PATH, ORDS_HOST);
+      const url = new URL(ords.path, ords.host);
       const postData = Buffer.from(boundSql, 'utf8');
 
       const options = {
@@ -55,14 +82,14 @@ async function executeOracleSql(sqlText, binds = {}) {
         headers: {
           'Content-Type': 'application/sql',
           'Content-Length': postData.length,
-          ...(ORDS_AUTH ? { 'Authorization': `Basic ${ORDS_AUTH}` } : {})
+          'Authorization': `Basic ${ords.auth}`
         },
         timeout: 8000
       };
 
       const req = https.request(options, (res) => {
         let body = '';
-        res.on('data', chunk => { body += chunk; });
+        res.on('data', (chunk) => { body += chunk; });
         res.on('end', () => {
           try {
             if (res.statusCode >= 200 && res.statusCode < 300) {
@@ -76,7 +103,7 @@ async function executeOracleSql(sqlText, binds = {}) {
               console.warn('[Oracle ATP] Resposta HTTP', res.statusCode, body.substring(0, 150));
               resolve(null);
             }
-          } catch (e) {
+          } catch {
             resolve(null);
           }
         });
@@ -94,29 +121,26 @@ async function executeOracleSql(sqlText, binds = {}) {
 
       req.write(postData);
       req.end();
-    } catch (err) {
+    } catch {
       resolve(null);
     }
   });
 }
 
-/**
- * Busca usuário por e-mail no Oracle Autonomous Database
- */
 async function getUserByEmail(email) {
   if (!email) return null;
-  const cleanEmail = email.trim().toLowerCase().replace(/'/g, "''");
+  const cleanEmail = String(email).trim().toLowerCase();
 
-  // 1. Consulta no Oracle Autonomous Database
   try {
     const rows = await executeOracleSql(
-      `SELECT id, name, email, password_hash, role, created_at FROM CLOUDOPS_USERS WHERE LOWER(email) = '${cleanEmail}'`
+      'SELECT id, name, email, password_hash, role, created_at FROM CLOUDOPS_USERS WHERE LOWER(email) = :email',
+      { email: cleanEmail }
     );
     if (rows && rows.length > 0) {
       return {
         id: rows[0].id || rows[0].ID,
         name: rows[0].name || rows[0].NAME,
-        email: (rows[0].email || rows[0].EMAIL).toLowerCase(),
+        email: String(rows[0].email || rows[0].EMAIL).toLowerCase(),
         password_hash: rows[0].password_hash || rows[0].PASSWORD_HASH,
         role: rows[0].role || rows[0].ROLE,
         created_at: rows[0].created_at || rows[0].CREATED_AT
@@ -126,105 +150,132 @@ async function getUserByEmail(email) {
     console.warn('[Oracle ATP] Falha ao consultar usuário:', err.message);
   }
 
-  // 2. Fallback de contingência no users.json local
-  if (fs.existsSync(USERS_FILE)) {
+  const usersFile = getUsersFile();
+  if (fs.existsSync(usersFile)) {
     try {
-      const users = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8'));
+      const users = JSON.parse(fs.readFileSync(usersFile, 'utf8'));
       if (Array.isArray(users)) {
-        const found = users.find(u => (u.email || '').toLowerCase() === email.trim().toLowerCase());
+        const found = users.find((u) => (u.email || '').toLowerCase() === cleanEmail);
         if (found) return found;
       }
-    } catch (e) {}
+    } catch {}
   }
 
   return null;
 }
 
-/**
- * Salva ou atualiza usuário no Oracle Autonomous Database (MERGE INTO)
- */
 async function saveUser(user) {
   if (!user || !user.email) return false;
-  const cleanEmail = user.email.trim().toLowerCase().replace(/'/g, "''");
-  const cleanName = (user.name || '').replace(/'/g, "''");
-  const cleanHash = (user.password_hash || '').replace(/'/g, "''");
-  const cleanRole = (user.role || 'user').replace(/'/g, "''");
-  const userId = (user.id || 'usr-' + Date.now()).replace(/'/g, "''");
+  const cleanEmail = String(user.email).trim().toLowerCase();
+  const cleanName = String(user.name || '').trim();
+  const cleanHash = String(user.password_hash || '');
+  const cleanRole = String(user.role || 'user').trim();
+  const userId = String(user.id || 'usr-' + Date.now());
 
-  // 1. Sincroniza no Oracle ATP
   try {
     const sql = `
       MERGE INTO CLOUDOPS_USERS tgt
-      USING (SELECT '${userId}' as id, '${cleanName}' as name, '${cleanEmail}' as email, '${cleanHash}' as password_hash, '${cleanRole}' as role FROM DUAL) src
+      USING (SELECT :id AS id, :name AS name, :email AS email, :passwordHash AS password_hash, :role AS role FROM DUAL) src
       ON (LOWER(tgt.email) = LOWER(src.email))
       WHEN MATCHED THEN
         UPDATE SET tgt.name = src.name, tgt.password_hash = src.password_hash, tgt.role = src.role
       WHEN NOT MATCHED THEN
-        INSERT (id, name, email, password_hash, role) VALUES (src.id, src.name, src.email, src.password_hash, src.role);
+        INSERT (id, name, email, password_hash, role) VALUES (src.id, src.name, src.email, src.password_hash, src.role)
     `;
-    await executeOracleSql(sql);
+    await executeOracleSql(sql, {
+      id: userId,
+      name: cleanName,
+      email: cleanEmail,
+      passwordHash: cleanHash,
+      role: cleanRole
+    });
   } catch (err) {
     console.warn('[Oracle ATP] Falha no saveUser:', err.message);
   }
 
-  // 2. Atualiza cache local
   try {
+    const usersFile = getUsersFile();
     let users = [];
-    if (fs.existsSync(USERS_FILE)) {
-      users = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8')) || [];
+    if (fs.existsSync(usersFile)) {
+      const parsed = JSON.parse(fs.readFileSync(usersFile, 'utf8'));
+      if (Array.isArray(parsed)) users = parsed;
     }
-    const idx = users.findIndex(u => (u.email || '').toLowerCase() === cleanEmail);
+    const idx = users.findIndex((u) => (u.email || '').toLowerCase() === cleanEmail);
     if (idx >= 0) {
       users[idx] = { ...users[idx], ...user, email: cleanEmail };
     } else {
       users.push({ ...user, email: cleanEmail });
     }
-    fs.writeFileSync(USERS_FILE, JSON.stringify(users, null, 2), 'utf8');
+    writeJsonAtomic(usersFile, users);
     return true;
-  } catch (err) {
+  } catch {
     return false;
   }
 }
 
-/**
- * Consulta genérica para auditoria e listagem de usuários
- */
-async function query(sql) {
-  const sqlLower = (sql || '').toLowerCase();
-  if (sqlLower.includes('from users') || sqlLower.includes('from cloudops_users')) {
-    try {
-      const rows = await executeOracleSql('SELECT id, name, email, role, created_at FROM CLOUDOPS_USERS ORDER BY created_at DESC');
-      if (rows && rows.length > 0) {
-        return rows.map(r => ({
-          id: r.id || r.ID,
-          name: r.name || r.NAME,
-          email: r.email || r.EMAIL,
-          role: r.role || r.ROLE,
-          createdAt: r.created_at || r.CREATED_AT
-        }));
-      }
-    } catch {}
+async function query(sql, params = []) {
+  const rawSql = String(sql || '').trim();
+  const sqlLower = rawSql.toLowerCase();
+  const ords = getOrdsConfig();
 
-    if (fs.existsSync(USERS_FILE)) {
+  if (ords.host && ords.auth) {
+    const { sql: convertedSql, binds } = convertPositionalParams(rawSql, params);
+    const rows = await executeOracleSql(convertedSql, binds);
+    if (rows !== null) return rows;
+  }
+
+  if (sqlLower.startsWith('select') && (sqlLower.includes('from users') || sqlLower.includes('from cloudops_users'))) {
+    const usersFile = getUsersFile();
+    if (fs.existsSync(usersFile)) {
       try {
-        const users = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8'));
+        const users = JSON.parse(fs.readFileSync(usersFile, 'utf8'));
         return Array.isArray(users) ? users : [];
       } catch {
         return [];
       }
     }
+    return [];
   }
 
-  return [];
+  if (sqlLower.startsWith('select') && sqlLower.includes('from access_requests')) {
+    const reqFile = getRequestsFile();
+    if (fs.existsSync(reqFile)) {
+      try {
+        const reqs = JSON.parse(fs.readFileSync(reqFile, 'utf8'));
+        return Array.isArray(reqs) ? reqs : [];
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  }
+
+  if (sqlLower.startsWith('select') && sqlLower.includes('from user_servers')) {
+    const srvFile = getUserServersFile();
+    if (fs.existsSync(srvFile)) {
+      try {
+        const srvs = JSON.parse(fs.readFileSync(srvFile, 'utf8'));
+        if (!Array.isArray(srvs)) return [];
+        if (params && params.length > 0 && sqlLower.includes('user_id')) {
+          return srvs.filter((s) => s.userId === params[0]);
+        }
+        return srvs;
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  }
+
+  throw new Error(`Unsupported db.query without ORDS configured: ${rawSql.slice(0, 80)}`);
 }
 
-/**
- * Guardião Anti-Sono: Executa um ping leve no Oracle ATP para impedir hibernação de 7 dias
- */
 async function keepAliveOracleAtp() {
+  const ords = getOrdsConfig();
+  if (!ords.host || !ords.auth) return false;
   try {
     console.log('[Guardião Anti-Sono] Enviando ping para o Oracle Autonomous Database...');
-    const res = await executeOracleSql('SELECT 1 AS KEEP_ALIVE FROM DUAL;');
+    const res = await executeOracleSql('SELECT 1 AS KEEP_ALIVE FROM DUAL');
     if (res) {
       console.log('✅ [Guardião Anti-Sono] Oracle Autonomous Database ativo e online! Próximo ping agendado.');
       return true;
@@ -235,14 +286,37 @@ async function keepAliveOracleAtp() {
   return false;
 }
 
-// Inicia o Guardião Anti-Sono imediatamente e a cada 12 horas (43.200.000 ms)
-setTimeout(keepAliveOracleAtp, 5000);
-setInterval(keepAliveOracleAtp, 12 * 60 * 60 * 1000);
+let keepAliveStartupTimeout = null;
+let keepAliveInterval = null;
+
+function startKeepAlive() {
+  stopKeepAlive();
+  const ords = getOrdsConfig();
+  if (!ords.host || !ords.auth) return;
+  keepAliveStartupTimeout = setTimeout(keepAliveOracleAtp, 5000);
+  if (keepAliveStartupTimeout.unref) keepAliveStartupTimeout.unref();
+  keepAliveInterval = setInterval(keepAliveOracleAtp, 12 * 60 * 60 * 1000);
+  if (keepAliveInterval.unref) keepAliveInterval.unref();
+}
+
+function stopKeepAlive() {
+  if (keepAliveStartupTimeout) {
+    clearTimeout(keepAliveStartupTimeout);
+    keepAliveStartupTimeout = null;
+  }
+  if (keepAliveInterval) {
+    clearInterval(keepAliveInterval);
+    keepAliveInterval = null;
+  }
+}
 
 module.exports = {
   query,
   getUserByEmail,
   saveUser,
   executeOracleSql,
-  keepAliveOracleAtp
+  bindOracleSql,
+  keepAliveOracleAtp,
+  startKeepAlive,
+  stopKeepAlive
 };

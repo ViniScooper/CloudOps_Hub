@@ -1,32 +1,100 @@
 const fs = require('fs');
+const { Client } = require('ssh2');
 const { runRemoteSsh } = require('./deployService');
+const { shellQuote } = require('./security');
 
 const DOCKER_BIN = fs.existsSync('/usr/bin/docker') ? '/usr/bin/docker' : 'docker';
 
-// Valida nome de container seguro (apenas letras, números, traços e underscores)
 function sanitizeContainerName(name) {
   if (!name || typeof name !== 'string') return null;
   const clean = name.trim();
-  if (/^[a-zA-Z0-9_\-\.]+$/.test(clean)) {
+  if (/^[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,127}$/.test(clean)) {
     return clean;
   }
   return null;
 }
 
-// Executa ação de ciclo de vida no container
-async function executeContainerAction({ container, action, ip, user }) {
+function runSshWithKey(command, { host, port = 22, username = 'ubuntu', privateKey, timeoutMs = 15000 }) {
+  return new Promise((resolve, reject) => {
+    if (!host || !privateKey) {
+      return reject(new Error('Host e chave SSH são obrigatórios para execução remota.'));
+    }
+
+    const conn = new Client();
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { conn.end(); } catch {}
+      const err = new Error('Timeout na execução SSH no servidor.');
+      err.code = 'ETIMEDOUT';
+      reject(err);
+    }, timeoutMs);
+    if (timer.unref) timer.unref();
+
+    conn.on('ready', () => {
+      conn.exec(command, (err, stream) => {
+        if (err) {
+          clearTimeout(timer);
+          if (!settled) {
+            settled = true;
+            conn.end();
+            reject(err);
+          }
+          return;
+        }
+        let stdout = '';
+        let stderr = '';
+        stream.on('data', (d) => { stdout += d.toString(); });
+        stream.stderr.on('data', (d) => { stderr += d.toString(); });
+        stream.on('close', (code) => {
+          clearTimeout(timer);
+          conn.end();
+          if (settled) return;
+          settled = true;
+          resolve({ stdout: stdout.trim(), stderr: stderr.trim(), code: code ?? 0 });
+        });
+      });
+    }).on('error', (err) => {
+      clearTimeout(timer);
+      if (settled) return;
+      settled = true;
+      reject(new Error('Falha na conexão SSH: ' + err.message));
+    }).connect({
+      host,
+      port: Number(port) || 22,
+      username,
+      privateKey: String(privateKey).trim(),
+      readyTimeout: 10000
+    });
+  });
+}
+
+async function execDockerCommand(cmd, { ip, sshConfig } = {}) {
+  if (sshConfig) {
+    return runSshWithKey(cmd, sshConfig);
+  }
+  return runRemoteSsh(cmd, ip);
+}
+
+async function executeContainerAction({ container, action, ip, user, sshConfig }) {
   const safeName = sanitizeContainerName(container);
   if (!safeName) {
-    throw new Error('Nome de container inválido ou inseguro.');
+    const err = new Error('Nome de container inválido ou inseguro.');
+    err.statusCode = 400;
+    throw err;
   }
 
   const allowedActions = ['start', 'stop', 'restart', 'pause', 'unpause'];
   if (!allowedActions.includes(action)) {
-    throw new Error(`Ação não suportada. Ações permitidas: ${allowedActions.join(', ')}`);
+    const err = new Error(`Ação não suportada. Ações permitidas: ${allowedActions.join(', ')}`);
+    err.statusCode = 400;
+    throw err;
   }
 
-  const cmd = `${DOCKER_BIN} ${action} ${safeName} && ${DOCKER_BIN} inspect -f '{{.State.Status}}' ${safeName}`;
-  const res = await runRemoteSsh(cmd, ip);
+  const qName = shellQuote(safeName);
+  const cmd = `${DOCKER_BIN} ${action} ${qName} && ${DOCKER_BIN} inspect -f '{{.State.Status}}' ${qName}`;
+  const res = await execDockerCommand(cmd, { ip, sshConfig });
 
   if (res.code !== 0 && !res.stdout) {
     throw new Error(res.stderr || `Falha ao executar ${action} no container ${safeName}`);
@@ -43,18 +111,18 @@ async function executeContainerAction({ container, action, ip, user }) {
   };
 }
 
-// Obtém logs em tempo real do container
-async function getContainerLogs({ container, tail = 100, ip, user }) {
+async function getContainerLogs({ container, tail = 100, ip, user, sshConfig }) {
   const safeName = sanitizeContainerName(container);
   if (!safeName) {
-    throw new Error('Nome de container inválido.');
+    const err = new Error('Nome de container inválido.');
+    err.statusCode = 400;
+    throw err;
   }
 
   const safeTail = Math.min(Math.max(parseInt(tail, 10) || 100, 10), 1000);
-  const cmd = `${DOCKER_BIN} logs --tail ${safeTail} --timestamps ${safeName}`;
-  const res = await runRemoteSsh(cmd, ip);
+  const cmd = `${DOCKER_BIN} logs --tail ${safeTail} --timestamps ${shellQuote(safeName)}`;
+  const res = await execDockerCommand(cmd, { ip, sshConfig });
 
-  // docker logs costuma cuspir logs tanto no stdout quanto no stderr
   const logs = (res.stdout || '') + (res.stderr ? '\n' + res.stderr : '');
 
   return {
@@ -65,10 +133,9 @@ async function getContainerLogs({ container, tail = 100, ip, user }) {
   };
 }
 
-// Lista detalhada de todos os containers (ativos e inativos)
-async function listContainersDetailed(ip) {
+async function listContainersDetailed(ip, sshConfig) {
   const cmd = `${DOCKER_BIN} ps -a --format '{"id":"{{.ID}}","name":"{{.Names}}","image":"{{.Image}}","status":"{{.Status}}","state":"{{.State}}","ports":"{{.Ports}}","created":"{{.CreatedAt}}"}'`;
-  const res = await runRemoteSsh(cmd, ip);
+  const res = await execDockerCommand(cmd, { ip, sshConfig });
 
   if (!res.stdout) return [];
 
@@ -79,11 +146,10 @@ async function listContainersDetailed(ip) {
     if (!trimmed) continue;
     try {
       const parsed = JSON.parse(trimmed);
-      // O frontend do cardápio roda exclusivamente na Vercel para economizar memória na VM
       if (parsed.name.includes('frontend') || parsed.name === 'boteco_frontend') {
         continue;
       }
-      const isUp = parsed.state === 'running' || parsed.status.toLowerCase().includes('up');
+      const isUp = parsed.state === 'running' || (parsed.status || '').toLowerCase().includes('up');
       list.push({
         id: parsed.id,
         name: parsed.name,
@@ -106,5 +172,7 @@ async function listContainersDetailed(ip) {
 module.exports = {
   executeContainerAction,
   getContainerLogs,
-  listContainersDetailed
+  listContainersDetailed,
+  runSshWithKey,
+  sanitizeContainerName
 };

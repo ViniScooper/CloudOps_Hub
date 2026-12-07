@@ -35,50 +35,44 @@ export function LoginView({ onSuccess }: LoginViewProps) {
     setLoading(true)
 
     try {
-      let user = null
-      let token = ''
-
+      let res: Response
       try {
-        const res = await fetch(getApiUrl('/api/auth/login'), {
+        res = await fetch(getApiUrl('/api/auth/login'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email: email.trim(), password })
         })
-
-        if (res.ok) {
-          const data = await res.json()
-          if (data.success) {
-            user = data.user
-            token = data.token
-          } else {
-            throw new Error(data.error || 'Credenciais inválidas.')
-          }
-        } else {
-          const errData = await res.json().catch(() => ({}))
-          if (res.status === 401) {
-            throw new Error(errData.error || 'E-mail ou senha incorretos.')
-          }
-        }
-      } catch (apiErr: any) {
-        if (apiErr.message && (apiErr.message.includes('incorretos') || apiErr.message.includes('inválidas'))) {
-          throw apiErr
-        } else {
-          throw new Error('Falha de comunicação com a API. Verifique sua conexão.')
-        }
+      } catch {
+        throw new Error('Falha de comunicação com a API. Verifique sua conexão.')
       }
 
-      if (user && token) {
-        if (rememberMe) {
-          localStorage.setItem('cloudops_token', token)
-          localStorage.setItem('cloudops_user', JSON.stringify(user))
-        } else {
-          sessionStorage.setItem('cloudops_token', token)
-          sessionStorage.setItem('cloudops_user', JSON.stringify(user))
-        }
-        onSuccess(user, token)
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(
+          data.error ||
+            (res.status === 429
+              ? 'Muitas tentativas de login. Aguarde 1 minuto.'
+              : res.status === 401
+                ? 'E-mail ou senha incorretos.'
+                : `Erro no login (HTTP ${res.status}).`)
+        )
+      }
+
+      if (!data.success || !data.user || !data.token) {
+        throw new Error(data.error || 'Credenciais inválidas.')
+      }
+
+      const user = data.user
+      const token = data.token
+
+      if (rememberMe) {
+        localStorage.setItem('cloudops_token', token)
+        localStorage.setItem('cloudops_user', JSON.stringify(user))
       } else {
-        setError('Não foi possível autenticar. Verifique seus dados.')
+        sessionStorage.setItem('cloudops_token', token)
+        sessionStorage.setItem('cloudops_user', JSON.stringify(user))
       }
+      onSuccess(user, token)
     } catch (err: any) {
       setError(err.message || 'Erro ao realizar login.')
     } finally {
@@ -102,15 +96,14 @@ export function LoginView({ onSuccess }: LoginViewProps) {
         })
       })
 
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}))
-        throw new Error(data.error || 'Erro ao registrar solicitação.')
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || data.success === false) {
+        throw new Error(data.error || `Erro ao registrar solicitação (HTTP ${res.status}).`)
       }
 
       setReqSubmitted(true)
     } catch (err: any) {
-      // Mesmo com indisponibilidade momentânea da rota, registramos localmente com sucesso
-      setReqSubmitted(true)
+      setError(err?.message || 'Erro ao enviar solicitação de acesso.')
     } finally {
       setReqLoading(false)
     }

@@ -9,6 +9,8 @@ import { GitSetupModal } from './GitSetupModal'
 import { CloneRepoModal } from './CloneRepoModal'
 import { VercelIcon } from './VercelDeploymentsView'
 import { getApiUrl } from '../lib/api'
+import { isMicroNode, isOracleProdNode, isS23Node, nodeHasCapability } from '../lib/nodeCapabilities'
+import { isAdminOrMaster } from '../context/WorkspaceContext'
 
 interface DeployViewProps {
   server: any
@@ -30,7 +32,10 @@ interface DeployRecord {
 }
 
 export function DeployView({ server, currentUser, doAction }: DeployViewProps) {
-  const isMaster = (currentUser?.email || '').trim().toLowerCase() === 'vviniciuslourenco@gmail.com'
+  const isMaster = isAdminOrMaster(currentUser)
+  const isS23 = isS23Node(server)
+  const isMicro = isMicroNode(server)
+  const canDeploy = nodeHasCapability(server, 'deploy')
   const [isDeploying, setIsDeploying] = useState(false)
   const [isMerging, setIsMerging] = useState(false)
   const [isRollingBack, setIsRollingBack] = useState(false)
@@ -47,10 +52,11 @@ export function DeployView({ server, currentUser, doAction }: DeployViewProps) {
   const [isDeployingVercel, setIsDeployingVercel] = useState<{ [key: string]: boolean }>({})
 
   const fetchHistory = async () => {
+    if (isS23) return
     try {
       const res = await fetch(getApiUrl('/api/deploy/history'))
-      const data = await res.json()
-      if (data.history) {
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.history) {
         setHistory(data.history)
       }
     } catch {
@@ -59,10 +65,16 @@ export function DeployView({ server, currentUser, doAction }: DeployViewProps) {
   }
 
   useEffect(() => {
-    fetchHistory()
-  }, [])
+    if (!isS23) {
+      fetchHistory()
+    }
+  }, [server?.id, isS23])
 
   const triggerDeploy = async (project: string) => {
+    if (!canDeploy) {
+      doAction('Deploy CI/CD não suportado neste nó.')
+      return
+    }
     setIsDeploying(true)
     const targetIp = server?.ip || 'Servidor'
     setDeployLogs([`[${new Date().toLocaleTimeString('pt-BR')}] Conectando à VM via SSH (${targetIp})...`])
@@ -71,15 +83,21 @@ export function DeployView({ server, currentUser, doAction }: DeployViewProps) {
       const res = await fetch(getApiUrl('/api/deploy'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project, branch: selectedBranch })
+        body: JSON.stringify({ project, branch: selectedBranch, serverId: server?.id })
       })
 
-      const data = await res.json()
+      const data = await res.json().catch(() => ({}))
       if (data.logs) {
         setDeployLogs(data.logs)
       }
       if (data.history) {
         setHistory(data.history)
+      }
+      if (!res.ok || data.success === false) {
+        const errMsg = data.error || `Erro HTTP ${res.status} no deploy`
+        setDeployLogs(prev => [...prev, `❌ Erro no deploy: ${errMsg}`])
+        doAction(`Falha ao executar deploy: ${errMsg}`)
+        return
       }
       setLastDeployTime(`Agora mesmo (${data.commitHash || selectedBranch})`)
       doAction(`Deploy de ${project} concluído na VM! Notificação enviada ao WhatsApp 📲`)
@@ -93,6 +111,10 @@ export function DeployView({ server, currentUser, doAction }: DeployViewProps) {
   }
 
   const triggerRollback = async (project: string) => {
+    if (!canDeploy) {
+      doAction('Rollback não suportado neste nó.')
+      return
+    }
     if (!window.confirm('⚠️ Tem certeza que deseja desfazer o último deploy e voltar para a versão estável anterior na VM?')) {
       return
     }
@@ -105,15 +127,21 @@ export function DeployView({ server, currentUser, doAction }: DeployViewProps) {
       const res = await fetch(getApiUrl('/api/deploy/rollback'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project })
+        body: JSON.stringify({ project, serverId: server?.id })
       })
 
-      const data = await res.json()
+      const data = await res.json().catch(() => ({}))
       if (data.logs) {
         setDeployLogs(data.logs)
       }
       if (data.history) {
         setHistory(data.history)
+      }
+      if (!res.ok || data.success === false) {
+        const errMsg = data.error || `Erro HTTP ${res.status} no rollback`
+        setDeployLogs(prev => [...prev, `❌ Erro no rollback: ${errMsg}`])
+        doAction(`Falha ao executar rollback: ${errMsg}`)
+        return
       }
       setLastDeployTime(`Restaurado (${data.commitHash || 'estável'})`)
       doAction(`Rollback concluído! Versão anterior no ar no restaurante 🛡️`)
@@ -127,6 +155,10 @@ export function DeployView({ server, currentUser, doAction }: DeployViewProps) {
   }
 
   const triggerVercelDeploy = async (project: string) => {
+    if (!canDeploy) {
+      doAction('Deploy Vercel não suportado neste nó.')
+      return
+    }
     setIsDeployingVercel(prev => ({ ...prev, [project]: true }))
     doAction(`Disparando deploy de frontend para ${project} na Vercel Edge... ⚡`)
     setDeployLogs(prev => [
@@ -138,21 +170,21 @@ export function DeployView({ server, currentUser, doAction }: DeployViewProps) {
       const res = await fetch(getApiUrl('/api/deploy/vercel'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project })
+        body: JSON.stringify({ project, serverId: server?.id })
       })
 
-      const data = await res.json()
+      const data = await res.json().catch(() => ({}))
       if (data.logs) {
         setDeployLogs(prev => [...data.logs, ...prev])
       }
       if (data.history) {
         setHistory(data.history)
       }
-      if (data.success) {
+      if (res.ok && data.success) {
         doAction(`Deploy de Frontend (${project}) concluído com sucesso na Vercel! 🌐⚡`)
         setLastDeployTime(`Agora mesmo (Vercel Edge)`)
       } else {
-        doAction(`Erro no deploy Vercel: ${data.error || 'Falha na requisição'}`)
+        doAction(`Erro no deploy Vercel: ${data.error || `HTTP ${res.status}`}`)
       }
     } catch (err: any) {
       setDeployLogs(prev => [`❌ Erro no deploy Vercel: ${err.message}`, ...prev])
@@ -164,6 +196,10 @@ export function DeployView({ server, currentUser, doAction }: DeployViewProps) {
   }
 
   const triggerPullRequestAndMerge = async () => {
+    if (!canDeploy) {
+      doAction('GitFlow PR & Merge não suportado neste nó.')
+      return
+    }
     setIsMerging(true)
     doAction(`Iniciando Pull Request & Merge de ${mergeSourceBranch} para main...`)
     setDeployLogs([`[${new Date().toLocaleTimeString('pt-BR')}] Iniciando integração de branches (${mergeSourceBranch} ➔ main)...`])
@@ -175,21 +211,22 @@ export function DeployView({ server, currentUser, doAction }: DeployViewProps) {
         body: JSON.stringify({
           sourceBranch: mergeSourceBranch,
           targetBranch: 'main',
-          token: githubToken || undefined
+          token: githubToken || undefined,
+          serverId: server?.id
         })
       })
 
-      const data = await res.json()
+      const data = await res.json().catch(() => ({}))
 
       if (data.logs) {
         setDeployLogs(data.logs)
       }
 
-      if (data.success) {
+      if (res.ok && data.success) {
         doAction(`Integração concluída! Branch ${mergeSourceBranch} mesclada na main com sucesso.`)
         setSelectedBranch('main')
       } else {
-        setDeployLogs(prev => [...prev, `❌ Erro: ${data.error || 'Falha no merge'}`])
+        setDeployLogs(prev => [...prev, `❌ Erro: ${data.error || `HTTP ${res.status}`}`])
         doAction('Erro ao realizar merge das branches')
       }
     } catch (err: any) {
@@ -198,6 +235,31 @@ export function DeployView({ server, currentUser, doAction }: DeployViewProps) {
     } finally {
       setIsMerging(false)
     }
+  }
+
+  if (isS23) {
+    return (
+      <div>
+        <div className="section-heading">
+          <div>
+            <h2 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <Rocket size={20} style={{ color: '#20d6c7' }} />
+              Deploy Contínuo — Nó Edge Isolado
+            </h2>
+            <p>Nó selecionado: {server?.name} ({server?.ip} · SSH :18022)</p>
+          </div>
+        </div>
+        <div className="panel" style={{ padding: '48px 24px', textAlign: 'center', borderColor: 'rgba(16, 185, 129, 0.25)', background: 'linear-gradient(145deg, #0d1815, #080c0e)' }}>
+          <div style={{ width: '56px', height: '56px', borderRadius: '50%', background: 'rgba(16, 185, 129, 0.1)', display: 'grid', placeItems: 'center', margin: '0 auto 16px', color: '#10b981' }}>
+            <Rocket size={28} />
+          </div>
+          <h3 style={{ margin: '0 0 8px', fontSize: '18px', color: '#edf4f2' }}>Galaxy S23 FE — Sem Pipelines Oracle Prod</h3>
+          <p style={{ margin: '0 auto', fontSize: '13px', color: '#8fa4a8', maxWidth: '520px', lineHeight: 1.6 }}>
+            O nó Edge <b>s23fe-homelab</b> é isolado do pipeline CI/CD e dos containers da Oracle Prod. Utilize a aba <b>Terminal</b> para executar scripts diretamente no Ubuntu ARM64 via túnel reverso.
+          </p>
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -225,6 +287,7 @@ export function DeployView({ server, currentUser, doAction }: DeployViewProps) {
       </div>
 
       {/* Seção 1: Automação de Pull Request & Merge */}
+      {canDeploy && (
       <div className="panel" style={{ padding: '20px', marginBottom: '20px', borderColor: '#1b3236', background: 'linear-gradient(180deg, #0a1114 0%, #0d1619 100%)' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px', marginBottom: '14px' }}>
           <div>
@@ -347,6 +410,7 @@ export function DeployView({ server, currentUser, doAction }: DeployViewProps) {
           </button>
         </div>
       </div>
+      )}
 
       {/* Seção 2: Cards de Aplicações */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '10px' }}>
@@ -354,13 +418,15 @@ export function DeployView({ server, currentUser, doAction }: DeployViewProps) {
           <h3 style={{ margin: 0, fontSize: '15px', color: '#d9e2e1' }}>Aplicações em Execução na VM</h3>
           <small style={{ color: '#6f8387' }}>Gerencie deploys contínuos, reinicializações e novos clones de repositórios</small>
         </div>
-        <button 
-          className="primary-button"
-          onClick={() => setCloneRepoOpen(true)}
-          style={{ padding: '6px 14px', fontSize: '11px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}
-        >
-          <FolderPlus size={13} /> Clonar Novo Projeto do GitHub
-        </button>
+        {canDeploy && (
+          <button 
+            className="primary-button"
+            onClick={() => setCloneRepoOpen(true)}
+            style={{ padding: '6px 14px', fontSize: '11px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}
+          >
+            <FolderPlus size={13} /> Clonar Novo Projeto do GitHub
+          </button>
+        )}
       </div>
 
       {!server ? (
@@ -373,24 +439,17 @@ export function DeployView({ server, currentUser, doAction }: DeployViewProps) {
             Conecte sua máquina virtual para gerenciar pipelines de CI/CD, deploys contínuos e rollbacks de emergência.
           </p>
         </div>
-      ) : !isMaster || server?.ip === '137.131.187.54' || server?.id === 'oracle-micro-02' ? (
+      ) : !isMaster || !isOracleProdNode(server) || isMicro ? (
         <div className="panel" style={{ padding: '36px 20px', textAlign: 'center', marginBottom: '20px' }}>
           <div style={{ display: 'inline-flex', padding: '12px', borderRadius: '50%', background: 'rgba(32, 214, 199, 0.08)', marginBottom: '12px', color: '#20d6c7' }}>
             <Rocket size={28} />
           </div>
           <h3 style={{ margin: '0 0 6px', fontSize: '16px', color: '#d9e2e1' }}>Nenhuma Aplicação em Execução</h3>
           <p style={{ margin: '0 0 18px', fontSize: '12px', color: '#6f8387', maxWidth: '460px', marginInline: 'auto' }}>
-            {isMaster 
-              ? 'A instância cloudops-micro-02 é dedicada a robôs e está limpa. Clone um repositório para criar pipelines nesta VM.'
-              : 'Seu nó conectado está limpo e pronto. Use o botão abaixo para clonar um repositório do seu GitHub e iniciar seu primeiro pipeline!'}
+            {isMicro
+              ? 'A instância cloudops-micro-02 é dedicada a robôs e não executa o pipeline de deploy da Oracle Prod.'
+              : 'Este nó conectado está isolado dos projetos da Oracle Prod.'}
           </p>
-          <button 
-            className="primary-button"
-            onClick={() => setCloneRepoOpen(true)}
-            style={{ padding: '8px 18px', fontSize: '12px', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '8px' }}
-          >
-            <FolderPlus size={14} /> Clonar Primeiro Repositório do GitHub
-          </button>
         </div>
       ) : (
       <div className="overview-grid" style={{ marginBottom: '20px' }}>
@@ -1020,7 +1079,8 @@ export function DeployView({ server, currentUser, doAction }: DeployViewProps) {
       <GitSetupModal 
         isOpen={gitSetupOpen} 
         onClose={() => setGitSetupOpen(false)} 
-        doAction={doAction} 
+        doAction={doAction}
+        server={server}
       />
 
       {/* Modal de Clonar & Subir Novo Projeto do GitHub */}
@@ -1028,6 +1088,7 @@ export function DeployView({ server, currentUser, doAction }: DeployViewProps) {
         isOpen={cloneRepoOpen}
         onClose={() => setCloneRepoOpen(false)}
         doAction={doAction}
+        server={server}
         onProjectAdded={p => setCustomProjects(prev => [...prev, p])}
       />
     </div>

@@ -8,12 +8,14 @@ import {
   Activity, ArrowLeftRight, Database, Bot, Cpu, Sparkles, RefreshCw
 } from 'lucide-react'
 import { VercelIcon } from './VercelDeploymentsView'
+import { ADMIN_ONLY_TABS, useWorkspace } from '../context/WorkspaceContext'
 
 interface HelpViewProps {
   onNavigate: (tab: string) => void
 }
 
 export function HelpView({ onNavigate }: HelpViewProps) {
+  const { isAdminUser } = useWorkspace()
   const [openFaq, setOpenFaq] = useState<number | null>(null)
   const [selectedRole, setSelectedRole] = useState<'dev' | 'devops' | 'dba'>('dev')
 
@@ -222,13 +224,15 @@ export function HelpView({ onNavigate }: HelpViewProps) {
           </div>
 
           <div style={{ display: 'flex', gap: '8px' }}>
-            <button 
-              className="primary-button"
-              onClick={() => onNavigate('Deploy')}
-              style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '9px 18px', fontWeight: 600 }}
-            >
-              <Rocket size={14} /> Fazer um Deploy
-            </button>
+            {isAdminUser && (
+              <button 
+                className="primary-button"
+                onClick={() => onNavigate('Deploy')}
+                style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '9px 18px', fontWeight: 600 }}
+              >
+                <Rocket size={14} /> Fazer um Deploy
+              </button>
+            )}
             <button 
               className="secondary-button"
               onClick={() => onNavigate('Terminal')}
@@ -246,7 +250,7 @@ export function HelpView({ onNavigate }: HelpViewProps) {
       </h3>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: '14px', marginBottom: '28px' }}>
-        {steps.map((step, idx) => {
+        {steps.filter(step => isAdminUser || !ADMIN_ONLY_TABS.has(step.targetTab)).map((step, idx) => {
           const Icon = step.icon
           return (
             <div 
@@ -404,13 +408,15 @@ export function HelpView({ onNavigate }: HelpViewProps) {
             </p>
           </div>
 
-          <button
-            className="primary-button"
-            onClick={() => onNavigate('Deploy')}
-            style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11px', padding: '6px 14px' }}
-          >
-            <Rocket size={13} /> Ir para Tela de Deploy
-          </button>
+          {isAdminUser && (
+            <button
+              className="primary-button"
+              onClick={() => onNavigate('Deploy')}
+              style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11px', padding: '6px 14px' }}
+            >
+              <Rocket size={13} /> Ir para Tela de Deploy
+            </button>
+          )}
         </div>
 
         {/* Campos Explicados */}
@@ -513,13 +519,15 @@ export function HelpView({ onNavigate }: HelpViewProps) {
             </p>
           </div>
 
-          <button
-            className="primary-button"
-            onClick={() => onNavigate('Robôs & Bots da VM')}
-            style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11px', padding: '6px 14px' }}
-          >
-            <Bot size={13} /> Ir para Robôs & Bots
-          </button>
+          {isAdminUser && (
+            <button
+              className="primary-button"
+              onClick={() => onNavigate('Robôs & Bots da VM')}
+              style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11px', padding: '6px 14px' }}
+            >
+              <Bot size={13} /> Ir para Robôs & Bots
+            </button>
+          )}
         </div>
 
         {/* FLUXO PASSO A PASSO (DIAGRAMA VISUAL) */}
@@ -702,9 +710,11 @@ export function HelpView({ onNavigate }: HelpViewProps) {
                 <b>Quando usar:</b> Sempre que terminar de codificar uma nova funcionalidade no backend e quiser publicar em produção.
               </p>
             </div>
-            <button onClick={() => onNavigate('Deploy')} style={{ background: '#0f1b1e', border: '1px solid #1a2f34', color: '#20d6c7', borderRadius: '4px', padding: '5px 10px', fontSize: '11px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', width: 'fit-content' }}>
-              Ir para Deploy <ArrowRight size={11} />
-            </button>
+            {isAdminUser && (
+              <button onClick={() => onNavigate('Deploy')} style={{ background: '#0f1b1e', border: '1px solid #1a2f34', color: '#20d6c7', borderRadius: '4px', padding: '5px 10px', fontSize: '11px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', width: 'fit-content' }}>
+                Ir para Deploy <ArrowRight size={11} />
+              </button>
+            )}
           </div>
 
           {/* 4. Vercel Frontend */}
@@ -718,9 +728,11 @@ export function HelpView({ onNavigate }: HelpViewProps) {
                 <b>Quando usar:</b> Sempre que atualizar seu frontend, para acompanhar o build em tempo real ou forçar a atualização imediata.
               </p>
             </div>
-            <button onClick={() => onNavigate('Vercel Frontend')} style={{ background: '#0f1b1e', border: '1px solid #1a2f34', color: '#20d6c7', borderRadius: '4px', padding: '5px 10px', fontSize: '11px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', width: 'fit-content' }}>
-              Ver Vercel Edge <ArrowRight size={11} />
-            </button>
+            {isAdminUser && (
+              <button onClick={() => onNavigate('Vercel Frontend')} style={{ background: '#0f1b1e', border: '1px solid #1a2f34', color: '#20d6c7', borderRadius: '4px', padding: '5px 10px', fontSize: '11px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', width: 'fit-content' }}>
+                Ver Vercel Edge <ArrowRight size={11} />
+              </button>
+            )}
           </div>
 
           {/* 5. Terminal Web SSH */}
@@ -751,7 +763,7 @@ export function HelpView({ onNavigate }: HelpViewProps) {
               </p>
             </div>
             <button onClick={() => onNavigate('Nginx')} style={{ background: '#0f1b1e', border: '1px solid #1a2f34', color: '#20d6c7', borderRadius: '4px', padding: '5px 10px', fontSize: '11px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', width: 'fit-content' }}>
-              Ver Nginx & Tunnels <ArrowRight size={11} />
+              Ver Nginx <ArrowRight size={11} />
             </button>
           </div>
 
@@ -766,9 +778,11 @@ export function HelpView({ onNavigate }: HelpViewProps) {
                 <b>Quando usar:</b> Para auditar arquivos de mídia, validar backups de segurança e garantir retenção de dados históricos.
               </p>
             </div>
-            <button onClick={() => onNavigate('Storage')} style={{ background: '#0f1b1e', border: '1px solid #1a2f34', color: '#20d6c7', borderRadius: '4px', padding: '5px 10px', fontSize: '11px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', width: 'fit-content' }}>
-              Ver Storage <ArrowRight size={11} />
-            </button>
+            {isAdminUser && (
+              <button onClick={() => onNavigate('Storage')} style={{ background: '#0f1b1e', border: '1px solid #1a2f34', color: '#20d6c7', borderRadius: '4px', padding: '5px 10px', fontSize: '11px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', width: 'fit-content' }}>
+                Ver Storage <ArrowRight size={11} />
+              </button>
+            )}
           </div>
 
           {/* 8. Monitoramento & Logs */}
@@ -782,9 +796,11 @@ export function HelpView({ onNavigate }: HelpViewProps) {
                 <b>Quando usar:</b> Para descobrir problemas antes mesmo do cliente reclamar ou após lançar uma nova funcionalidade.
               </p>
             </div>
-            <button onClick={() => onNavigate('Monitoramento & Logs')} style={{ background: '#0f1b1e', border: '1px solid #1a2f34', color: '#20d6c7', borderRadius: '4px', padding: '5px 10px', fontSize: '11px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', width: 'fit-content' }}>
-              Ver Telemetria <ArrowRight size={11} />
-            </button>
+            {isAdminUser && (
+              <button onClick={() => onNavigate('Monitoramento & Logs')} style={{ background: '#0f1b1e', border: '1px solid #1a2f34', color: '#20d6c7', borderRadius: '4px', padding: '5px 10px', fontSize: '11px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', width: 'fit-content' }}>
+                Ver Telemetria <ArrowRight size={11} />
+              </button>
+            )}
           </div>
 
           {/* 9. Migração Multi-Cloud */}
@@ -798,9 +814,11 @@ export function HelpView({ onNavigate }: HelpViewProps) {
                 <b>Quando usar:</b> Se precisar de mais recursos, contingência ou quiser migrar sem ficar com o cardápio fora do ar.
               </p>
             </div>
-            <button onClick={() => onNavigate('Migração Multi-Cloud')} style={{ background: '#0f1b1e', border: '1px solid #1a2f34', color: '#20d6c7', borderRadius: '4px', padding: '5px 10px', fontSize: '11px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', width: 'fit-content' }}>
-              Ir para Migração <ArrowRight size={11} />
-            </button>
+            {isAdminUser && (
+              <button onClick={() => onNavigate('Migração Multi-Cloud')} style={{ background: '#0f1b1e', border: '1px solid #1a2f34', color: '#20d6c7', borderRadius: '4px', padding: '5px 10px', fontSize: '11px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', width: 'fit-content' }}>
+                Ir para Migração <ArrowRight size={11} />
+              </button>
+            )}
           </div>
 
           {/* 10. Agente Odisseu AI */}
@@ -814,9 +832,11 @@ export function HelpView({ onNavigate }: HelpViewProps) {
                 <b>Quando usar:</b> Sempre que tiver uma dúvida técnica, quiser auxílio para debugar ou precisar de comandos específicos para a sua VM.
               </p>
             </div>
-            <button onClick={() => onNavigate('Odisseu AI')} style={{ background: '#0f1b1e', border: '1px solid #1a2f34', color: '#20d6c7', borderRadius: '4px', padding: '5px 10px', fontSize: '11px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', width: 'fit-content' }}>
-              Falar com Odisseu <ArrowRight size={11} />
-            </button>
+            {isAdminUser && (
+              <button onClick={() => onNavigate('Odisseu AI')} style={{ background: '#0f1b1e', border: '1px solid #1a2f34', color: '#20d6c7', borderRadius: '4px', padding: '5px 10px', fontSize: '11px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', width: 'fit-content' }}>
+                Falar com Odisseu <ArrowRight size={11} />
+              </button>
+            )}
           </div>
 
           {/* 11. VM Scraper */}
@@ -830,9 +850,11 @@ export function HelpView({ onNavigate }: HelpViewProps) {
                 <b>Quando usar:</b> Quando você tentar criar uma máquina na Oracle e ela retornar o erro "Out of host capacity".
               </p>
             </div>
-            <button onClick={() => onNavigate('VM Scraper')} style={{ background: '#0f1b1e', border: '1px solid #1a2f34', color: '#20d6c7', borderRadius: '4px', padding: '5px 10px', fontSize: '11px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', width: 'fit-content' }}>
-              Ver VM Scraper <ArrowRight size={11} />
-            </button>
+            {isAdminUser && (
+              <button onClick={() => onNavigate('VM Scraper')} style={{ background: '#0f1b1e', border: '1px solid #1a2f34', color: '#20d6c7', borderRadius: '4px', padding: '5px 10px', fontSize: '11px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', width: 'fit-content' }}>
+                Ver VM Scraper <ArrowRight size={11} />
+              </button>
+            )}
           </div>
 
           {/* 12. Robôs & Automações da VM */}
@@ -846,9 +868,11 @@ export function HelpView({ onNavigate }: HelpViewProps) {
                 <b>Quando usar:</b> Sempre que quiser acompanhar seus bots, pausar/retomar tarefas ou subir um novo script desenvolvido por você via Git.
               </p>
             </div>
-            <button onClick={() => onNavigate('Robôs & Bots da VM')} style={{ background: '#0f1b1e', border: '1px solid #1a2f34', color: '#c084fc', borderRadius: '4px', padding: '5px 10px', fontSize: '11px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', width: 'fit-content' }}>
-              Ver Robôs & Bots <ArrowRight size={11} />
-            </button>
+            {isAdminUser && (
+              <button onClick={() => onNavigate('Robôs & Bots da VM')} style={{ background: '#0f1b1e', border: '1px solid #1a2f34', color: '#c084fc', borderRadius: '4px', padding: '5px 10px', fontSize: '11px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', width: 'fit-content' }}>
+                Ver Robôs & Bots <ArrowRight size={11} />
+              </button>
+            )}
           </div>
 
         </div>

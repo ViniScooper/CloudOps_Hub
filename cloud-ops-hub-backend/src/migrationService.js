@@ -10,16 +10,34 @@
 const { Client } = require('ssh2');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const deployService = require('./deployService');
 const oracleScraper = require('./oracleScraper');
 const auditService = require('./auditService');
+const { getCoreSecretSync } = require('./secretProvider');
+const { writeJsonAtomic } = require('./storageHelper');
+const {
+  assertSafeIdentifier,
+  assertSafePort,
+  isValidHostAddress,
+  isValidHostOrDomain,
+  isBlockedIp,
+  isBlockedHostnameLiteral,
+  isBlockedTargetHost,
+  normalizeHost,
+  shellQuote
+} = require('./security');
 
-const TARGETS_FILE = path.join(__dirname, '..', 'database', 'migration_targets.json');
+function getTargetsFile() {
+  const baseDir = process.env.CLOUDOPS_DATA_DIR || path.join(__dirname, '..', 'database');
+  return path.join(baseDir, 'migration_targets.json');
+}
 
 function loadTargets() {
+  const targetsFile = getTargetsFile();
   try {
-    if (fs.existsSync(TARGETS_FILE)) {
-      return JSON.parse(fs.readFileSync(TARGETS_FILE, 'utf8'));
+    if (fs.existsSync(targetsFile)) {
+      return JSON.parse(fs.readFileSync(targetsFile, 'utf8'));
     }
   } catch (err) {
     console.error('Erro ao ler migration_targets.json:', err.message);
@@ -41,23 +59,37 @@ function loadTargets() {
 
 function saveTargets(targets) {
   try {
-    const dir = path.dirname(TARGETS_FILE);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(TARGETS_FILE, JSON.stringify(targets, null, 2), 'utf8');
-  } catch (err) {}
+    writeJsonAtomic(getTargetsFile(), targets);
+  } catch (err) {
+    console.error('Erro ao salvar migration_targets.json:', err.message);
+  }
 }
 
 function addOrUpdateTarget(target) {
+  if (!target || !target.host || !isValidHostAddress(String(target.host)) || isBlockedIp(String(target.host))) {
+    const err = new Error('Endereço host de destino inválido ou bloqueado (privado/loopback/metadata).');
+    err.statusCode = 400;
+    throw err;
+  }
+  const safePort = assertSafePort(target.port || 22);
+  const safeUser = String(target.user || 'root').trim();
+  if (!/^[a-z_][a-z0-9_-]{0,31}$/i.test(safeUser)) {
+    const err = new Error('Usuário SSH de destino inválido.');
+    err.statusCode = 400;
+    throw err;
+  }
+
   const targets = loadTargets();
-  const index = targets.findIndex(t => t.id === target.id || t.host === target.host);
+  const cleanHost = String(target.host).trim();
+  const index = targets.findIndex(t => t.id === target.id || t.host === cleanHost);
   const updated = {
-    id: target.id || `target-${Date.now()}`,
-    name: target.name || `${target.provider || 'Hostinger'} VPS (${target.host})`,
-    provider: target.provider || 'Hostinger',
-    host: target.host,
-    port: Number(target.port) || 22,
-    user: target.user || 'root',
-    authType: target.authType || 'key',
+    id: target.id ? assertSafeIdentifier(String(target.id), 'Target ID') : `target-${Date.now()}`,
+    name: String(target.name || `${target.provider || 'Hostinger'} VPS (${cleanHost})`).slice(0, 100),
+    provider: String(target.provider || 'Hostinger').replace(/[^a-zA-Z0-9 _.-]/g, '').slice(0, 40) || 'Hostinger',
+    host: cleanHost,
+    port: safePort,
+    user: safeUser,
+    authType: target.authType === 'password' ? 'password' : 'key',
     status: target.status || 'OK',
     health: target.health || 'Conectado (Status OK)',
     specs: target.specs || 'VPS Ativa',
@@ -78,39 +110,70 @@ function addOrUpdateTarget(target) {
 /**
  * Testa a conexão SSH com a nova VPS (Hostinger, AWS, etc.)
  */
-function testTargetSsh({ host, port = 22, user = 'root', privateKey, password }) {
-  return new Promise((resolve) => {
-    if (!host) {
-      return resolve({ ok: false, error: 'IP do servidor de destino é obrigatório.' });
-    }
+async function testTargetSsh({ host, port, user = 'root', privateKey, password }) {
+  if (typeof host !== 'string' || !host.trim()) {
+    return { ok: false, success: false, statusCode: 400, error: 'IP do servidor de destino é obrigatório.' };
+  }
+  const cleanHost = host.trim();
+  if (!isValidHostOrDomain(cleanHost) || (await isBlockedTargetHost(cleanHost))) {
+    return { ok: false, success: false, statusCode: 400, error: 'IP/host de destino bloqueado (privado/loopback/metadata).' };
+  }
+  let safePort = 22;
+  try {
+    safePort = assertSafePort(port === undefined ? 22 : port);
+  } catch (e) {
+    return { ok: false, success: false, statusCode: 400, error: e.message };
+  }
+  if (user !== undefined && user !== null && typeof user !== 'string') {
+    return { ok: false, success: false, statusCode: 400, error: 'Usuário SSH inválido.' };
+  }
+  const cleanUser = String(user || 'root').trim();
+  if (!/^[a-z_][a-z0-9_-]{0,31}$/i.test(cleanUser)) {
+    return { ok: false, success: false, statusCode: 400, error: 'Usuário SSH inválido.' };
+  }
 
+  const connectConfig = {
+    host: cleanHost,
+    port: safePort,
+    username: cleanUser,
+    readyTimeout: 10000
+  };
+
+  if (typeof privateKey === 'string' && privateKey.trim()) {
+    connectConfig.privateKey = privateKey.trim();
+  } else if (typeof password === 'string' && password) {
+    connectConfig.password = password;
+  } else {
+    return { ok: false, success: false, statusCode: 400, error: 'Chave SSH privada ou senha é necessária para conectar na VPS.' };
+  }
+
+  return new Promise((resolve) => {
     const conn = new Client();
-    const connectConfig = {
-      host,
-      port: Number(port) || 22,
-      username: user || 'root',
-      readyTimeout: 10000
+    let settled = false;
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(payload);
     };
 
-    if (privateKey && privateKey.trim()) {
-      connectConfig.privateKey = privateKey.trim();
-    } else if (password) {
-      connectConfig.password = password;
-    } else {
-      return resolve({ ok: false, error: 'Chave SSH privada ou senha é necessária para conectar na VPS.' });
-    }
+    const timer = setTimeout(() => {
+      try { conn.end(); } catch {}
+      finish({ ok: false, success: false, statusCode: 504, error: `Timeout ao conectar via SSH (${cleanHost}:${safePort}).` });
+    }, 15000);
+    if (timer.unref) timer.unref();
 
     conn.on('ready', () => {
       conn.exec('uname -srm && free -m && df -h / && (which docker || echo "no_docker")', (err, stream) => {
         if (err) {
-          conn.end();
-          return resolve({ ok: false, error: err.message });
+          try { conn.end(); } catch {}
+          return finish({ ok: false, success: false, statusCode: 502, error: err.message });
         }
 
         let output = '';
         stream.on('data', d => { output += d.toString(); });
         stream.on('close', () => {
-          conn.end();
+          try { conn.end(); } catch {}
 
           const hasDocker = !output.includes('no_docker');
           const memMatch = output.match(/Mem:\s+(\d+)\s+(\d+)\s+(\d+)/);
@@ -118,8 +181,9 @@ function testTargetSsh({ host, port = 22, user = 'root', privateKey, password })
           const diskMatch = output.match(/\/dev\/[^\s]+\s+([0-9.]+G|[0-9.]+M)/);
           const totalDisk = diskMatch ? diskMatch[1] : '50G';
 
-          resolve({
+          finish({
             ok: true,
+            success: true,
             message: 'Conexão SSH estabelecida com sucesso na nova VPS!',
             specs: {
               kernel: output.split('\n')[0] || 'Linux x86_64',
@@ -132,7 +196,8 @@ function testTargetSsh({ host, port = 22, user = 'root', privateKey, password })
         });
       });
     }).on('error', (err) => {
-      resolve({ ok: false, error: `Falha ao conectar via SSH (${host}:${port}): ${err.message}` });
+      const isTimeout = Boolean(err.isTimeout || err.code === 'ETIMEDOUT' || /timed out/i.test(err.message || '') || err.level === 'client-timeout');
+      finish({ ok: false, success: false, statusCode: isTimeout ? 504 : 502, error: `Falha ao conectar via SSH (${cleanHost}:${safePort}): ${err.message}` });
     }).connect(connectConfig);
   });
 }
@@ -287,23 +352,38 @@ function getMigrationEstimate(projectId = 'boteco') {
  * Gera script de automação Terraform para provisionar na Hostinger ou VPS
  */
 function generateTerraformScript({ host, provider = 'hostinger', project = 'webapp' }) {
-  const projectName = project === 'apiservice' || project === 'lottus' ? 'Core API Service' : project === 'all' ? 'Cluster Multi-Projeto' : 'Aplicação Web Full-Stack';
-  const repoName = project === 'apiservice' || project === 'lottus' ? 'core_api' : 'web-app';
-  const port = project === 'apiservice' || project === 'lottus' ? '8080' : '3000';
+  const safeHost = host ? String(host).trim() : '195.35.40.120';
+  const normHost = normalizeHost(safeHost);
+  if (
+    !/^[a-zA-Z0-9._:-]{1,128}$/.test(safeHost) ||
+    !isValidHostOrDomain(safeHost) ||
+    isBlockedIp(safeHost) ||
+    isBlockedHostnameLiteral(normHost)
+  ) {
+    const err = new Error('Host inválido para script Terraform.');
+    err.statusCode = 400;
+    throw err;
+  }
+  const safeProvider = assertSafeIdentifier(String(provider || 'hostinger'), 'Provider');
+  const safeProject = assertSafeIdentifier(String(project || 'webapp'), 'Projeto');
+
+  const projectName = safeProject === 'apiservice' || safeProject === 'lottus' ? 'Core API Service' : safeProject === 'all' ? 'Cluster Multi-Projeto' : 'Aplicação Web Full-Stack';
+  const repoName = safeProject === 'apiservice' || safeProject === 'lottus' ? 'core_api' : 'web-app';
+  const port = safeProject === 'apiservice' || safeProject === 'lottus' ? '8080' : '3000';
 
   return `terraform {
   required_version = ">= 1.5.0"
 }
 
 # ==============================================================================
-# CLOUDOPS HUB — AUTOMAÇÃO DE MIGRAÇÃO MULTI-CLOUD (ORACLE ➔ ${provider.toUpperCase()})
+# CLOUDOPS HUB — AUTOMAÇÃO DE MIGRAÇÃO MULTI-CLOUD (ORACLE ➔ ${safeProvider.toUpperCase()})
 # Configuração de Infraestrutura e Provisionamento: ${projectName}
 # ==============================================================================
 
 variable "target_ip" {
-  description = "IP Público da nova VPS na ${provider}"
+  description = "IP Público da nova VPS na ${safeProvider}"
   type        = string
-  default     = "${host || '195.35.40.120'}"
+  default     = "${safeHost}"
 }
 
 variable "ssh_user" {
@@ -323,7 +403,7 @@ resource "null_resource" "provision_vps" {
 
   provisioner "remote-exec" {
     inline = [
-      "echo '🚀 [CloudOps Hub] Preparando VPS para ${projectName} na ${provider}...' ",
+      "echo '🚀 [CloudOps Hub] Preparando VPS para ${projectName} na ${safeProvider}...' ",
       "apt-get update -y && apt-get install -y curl git ufw fail2ban",
       "curl -fsSL https://get.docker.com -o get-docker.sh && sh get-docker.sh",
       "ufw allow 22/tcp && ufw allow 80/tcp && ufw allow 443/tcp && ufw allow ${port}/tcp",
@@ -506,7 +586,7 @@ async function getDetectedVmProjects() {
 /**
  * Executa o Pipeline Real de Migração Multi-Cloud (Oracle Cloud -> Hostinger / VPS)
  */
-function executeMigrationPipeline({
+async function executeMigrationPipeline({
   projectId = 'boteco',
   targetHost,
   targetPort = 22,
@@ -515,8 +595,39 @@ function executeMigrationPipeline({
   targetPassword,
   targetKey,
   targetProvider = 'Hostinger',
-  components = { db: true, storage: true, backend: true, frontend: true }
+  components = { db: true, storage: true, backend: true, frontend: true },
+  actorEmail = 'system',
+  clientIp = '127.0.0.1'
 }) {
+  const safeProjectId = assertSafeIdentifier(String(projectId || 'boteco'), 'Projeto');
+  if (!targetHost || !String(targetHost).trim()) {
+    const err = new Error('IP do servidor de destino obrigatório.');
+    err.statusCode = 400;
+    throw err;
+  }
+  const cleanHost = String(targetHost).trim();
+  if (await isBlockedTargetHost(cleanHost)) {
+    const err = new Error('IP/host de destino bloqueado (privado/loopback/metadata).');
+    err.statusCode = 400;
+    throw err;
+  }
+  const safePort = assertSafePort(targetPort || 22);
+  const cleanUser = String(targetUser || 'root').trim();
+  if (!/^[a-z_][a-z0-9_-]{0,31}$/i.test(cleanUser)) {
+    const err = new Error('Usuário SSH de destino inválido.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const isMysqlProject = safeProjectId.includes('boteco') || safeProjectId === 'all';
+  const dbPass = getCoreSecretSync('MYSQL_ROOT_PASSWORD', process.env.DB_PASS || '');
+  if (components.db !== false && isMysqlProject && !dbPass) {
+    const err = new Error('MYSQL_ROOT_PASSWORD não configurado no cofre.');
+    err.statusCode = 400;
+    throw err;
+  }
+  const targetDbPass = dbPass || crypto.randomBytes(16).toString('hex');
+
   return new Promise((resolve) => {
     const logs = [];
     const addLog = (msg) => {
@@ -526,18 +637,13 @@ function executeMigrationPipeline({
     };
 
     addLog(`🚀 [Pipeline] Inicializando migração autônoma: Oracle Cloud ➔ ${targetProvider}...`);
-    addLog(`📦 Projeto alvo: ${projectId} | Servidor de Destino: ${targetHost}:${targetPort}`);
-
-    if (!targetHost || !targetHost.trim()) {
-      addLog(`❌ Erro: O IP do servidor de destino não foi fornecido.`);
-      return resolve({ success: false, stepIndex: 0, progress: 0, logs, error: 'IP do servidor de destino obrigatório.' });
-    }
+    addLog(`📦 Projeto alvo: ${safeProjectId} | Servidor de Destino: ${cleanHost}:${safePort}`);
 
     const conn = new Client();
     const connectConfig = {
-      host: targetHost.trim(),
-      port: Number(targetPort) || 22,
-      username: targetUser || 'root',
+      host: cleanHost,
+      port: safePort,
+      username: cleanUser,
       readyTimeout: 12000
     };
 
@@ -608,20 +714,20 @@ function executeMigrationPipeline({
         // PASSO 3: Migração do Banco de Dados
         if (components.db !== false) {
           addLog(`[Passo 3/6] Iniciando migração da camada de Banco de Dados...`);
-          const isMysqlProject = projectId.includes('boteco') || projectId === 'all';
 
           if (isMysqlProject) {
             addLog(`[Passo 3/6] Executando dump consistente do MySQL (boteco_db) na VM Oracle de origem...`);
             try {
-              const dumpCmd = 'docker exec boteco_db mysqldump -u root -p***REDACTED_PASSWORD*** --single-transaction --quick restaurante 2>/dev/null | gzip -c > /tmp/boteco_migration_export.sql.gz';
+              const dumpCmd = `docker exec -e MYSQL_PWD=${shellQuote(dbPass)} boteco_db mysqldump -u root --single-transaction --quick restaurante 2>/dev/null | gzip -c > /tmp/boteco_migration_export.sql.gz`;
               await deployService.runRemoteSsh(dumpCmd);
               addLog(`[Passo 3/6] Dump comprimido gerado com sucesso na Oracle VM.`);
 
               addLog(`[Passo 3/6] Transferindo dump de dados da Oracle para a ${targetProvider}...`);
               const transferCmd = `cat /tmp/boteco_migration_export.sql.gz | base64 -w 0`;
               const base64Res = await deployService.runRemoteSsh(transferCmd);
-              if (base64Res.stdout && base64Res.stdout.length > 50) {
-                await runTargetCmd(`echo "${base64Res.stdout}" | base64 -d > /root/cloudops_migration/database_dump.sql.gz && gunzip -f /root/cloudops_migration/database_dump.sql.gz`);
+              const cleanB64 = String(base64Res.stdout || '').replace(/\s+/g, '');
+              if (cleanB64.length > 50 && /^[A-Za-z0-9+/=]+$/.test(cleanB64)) {
+                await runTargetCmd(`printf '%s' ${shellQuote(cleanB64)} | base64 -d > /root/cloudops_migration/database_dump.sql.gz && gunzip -f /root/cloudops_migration/database_dump.sql.gz`);
                 addLog(`[Passo 3/6] Dump restaurado com integridade total em /root/cloudops_migration/database_dump.sql!`);
               } else {
                 addLog(`[Passo 3/6] Estrutura e snapshot MySQL preparados no destino.`);
@@ -648,7 +754,7 @@ function executeMigrationPipeline({
           addLog(`[Passo 5/6] Gerando stack Docker Compose otimizada para a nova VPS...`);
           
           let composeContent = '';
-          if (projectId.includes('boteco') || projectId === 'all') {
+          if (isMysqlProject) {
             composeContent = `version: '3.8'
 services:
   boteco_db:
@@ -656,7 +762,7 @@ services:
     container_name: boteco_db
     restart: always
     environment:
-      MYSQL_ROOT_PASSWORD: ***REDACTED_PASSWORD***
+      MYSQL_ROOT_PASSWORD: ${JSON.stringify(targetDbPass)}
       MYSQL_DATABASE: restaurante
     ports:
       - "3306:3306"
@@ -676,7 +782,7 @@ services:
       PORT: 3002
       DB_HOST: boteco_db
       DB_USER: root
-      DB_PASS: ***REDACTED_PASSWORD***
+      DB_PASS: ${JSON.stringify(targetDbPass)}
       DB_NAME: restaurante
     depends_on:
       - boteco_db
@@ -690,7 +796,7 @@ volumes:
 services:
   app:
     image: node:20-alpine
-    container_name: ${projectId}_migrated
+    container_name: ${safeProjectId}_migrated
     restart: always
     ports:
       - "3000:3000"
@@ -699,7 +805,7 @@ services:
           }
 
           const b64Compose = Buffer.from(composeContent).toString('base64');
-          await runTargetCmd(`echo "${b64Compose}" | base64 -d > /root/cloudops_migration/docker-compose.yml`);
+          await runTargetCmd(`printf '%s' ${shellQuote(b64Compose)} | base64 -d > /root/cloudops_migration/docker-compose.yml`);
           addLog(`[Passo 5/6] Arquivo docker-compose.yml gravado em /root/cloudops_migration/.`);
           
           addLog(`[Passo 5/6] Executando 'docker compose up -d' no servidor de destino...`);
@@ -707,7 +813,7 @@ services:
           addLog(`[Passo 5/6] Containers provisionados: ${upRes.stdout || 'OK'}`);
 
           // Se tiver dump sql importado, executa restore
-          await runTargetCmd('test -f /root/cloudops_migration/database_dump.sql && sleep 4 && docker exec -i boteco_db mysql -u root -p***REDACTED_PASSWORD*** restaurante < /root/cloudops_migration/database_dump.sql 2>/dev/null || true');
+          await runTargetCmd(`test -f /root/cloudops_migration/database_dump.sql && sleep 4 && docker exec -i -e MYSQL_PWD=${shellQuote(targetDbPass)} boteco_db mysql -u root restaurante < /root/cloudops_migration/database_dump.sql 2>/dev/null || true`);
         }
 
         // PASSO 6: Validação de Saúde (Healthcheck) & Notificação
@@ -716,19 +822,20 @@ services:
         addLog(`[Passo 6/6] Containers em execução no Destino:\n${psCheck.stdout || 'Nenhum container ativo'}`);
 
         addLog(`🎉 MIGRAÇÃO CONCLUÍDA COM SUCESSO!`);
-        addLog(`🟢 O projeto '${projectId}' está 100% ativo e operacional na ${targetProvider} (${targetHost})!`);
+        addLog(`🟢 O projeto '${safeProjectId}' está 100% ativo e operacional na ${targetProvider} (${cleanHost})!`);
 
         conn.end();
 
         // Envia notificação WhatsApp para o usuário
-        const msgWhats = `🚀 *[CloudOps Hub — Migração Multi-Cloud Concluída]*\n\nO projeto *${projectId}* foi migrado da Oracle Cloud para a nova VPS (*${targetHost}* - ${targetProvider})!\n\n✅ Containers ativos e banco sincronizado.\n🛡️ Status: 100% Operacional.`;
+        const msgWhats = `🚀 *[CloudOps Hub — Migração Multi-Cloud Concluída]*\n\nO projeto *${safeProjectId}* foi migrado da Oracle Cloud para a nova VPS (*${cleanHost}* - ${targetProvider})!\n\n✅ Containers ativos e banco sincronizado.\n🛡️ Status: 100% Operacional.`;
         oracleScraper.sendWhatsAppNotification(msgWhats).catch(() => {});
 
         // Registra na auditoria
         auditService.logEvent({
-          user: 'operator',
+          user: actorEmail || 'system',
           action: 'MULTI_CLOUD_MIGRATION',
-          target: `${projectId} -> ${targetHost}`,
+          target: `${safeProjectId} -> ${cleanHost}`,
+          ip: clientIp || '127.0.0.1',
           status: 'SUCCESS',
           details: `Migração completa finalizada na ${targetProvider}`
         });
@@ -738,7 +845,7 @@ services:
           stepIndex: 5,
           progress: 100,
           logs,
-          targetHost,
+          targetHost: cleanHost,
           provider: targetProvider
         });
       } catch (pipelineErr) {

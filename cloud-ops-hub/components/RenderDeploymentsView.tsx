@@ -78,8 +78,10 @@ interface RenderDeploymentsViewProps {
 }
 
 export function RenderDeploymentsView({ server, currentUser, doAction }: RenderDeploymentsViewProps) {
-  const isMaster = (currentUser?.email || '').trim().toLowerCase() === 'vviniciuslourenco@gmail.com'
-  const defaultMasterKey = isMaster ? 'rnd_GRgsJrifvOkzSSpkKXETxenefs53' : ''
+  const isMaster =
+    currentUser?.role === 'admin' ||
+    currentUser?.role === 'master' ||
+    (currentUser?.email || '').trim().toLowerCase() === 'vviniciuslourenco@gmail.com'
 
   const [activeTab, setActiveTab] = useState<'services' | 'cron' | 'mysql'>('services')
   const [loading, setLoading] = useState(true)
@@ -94,6 +96,7 @@ export function RenderDeploymentsView({ server, currentUser, doAction }: RenderD
   // Configuração da Chave API
   const [configModalOpen, setConfigModalOpen] = useState(false)
   const [apiKey, setApiKey] = useState('')
+  const [hasBackendKey, setHasBackendKey] = useState(false)
   const [showKey, setShowKey] = useState(false)
   const [testingKey, setTestingKey] = useState(false)
   const [keyStatus, setKeyStatus] = useState<'idle' | 'valid' | 'invalid'>('idle')
@@ -116,12 +119,17 @@ export function RenderDeploymentsView({ server, currentUser, doAction }: RenderD
     host: '152.67.x.x (IP da sua VM)',
     port: '3306',
     user: 'root',
-    password: 'suasenhamysql2026',
+    password: '',
     database: 'cloudops_db'
   })
   const [copiedString, setCopiedString] = useState(false)
 
   const apiUrl = getApiUrl('')
+
+  const getUsableKey = (candidate?: string) => {
+    const k = (candidate || '').trim()
+    return k && !k.includes('****') ? k : ''
+  }
 
   // Carrega configuração e serviços
   useEffect(() => {
@@ -132,35 +140,34 @@ export function RenderDeploymentsView({ server, currentUser, doAction }: RenderD
     try {
       setLoading(true)
       const userKeyStorage = currentUser?.id ? `render_api_key_${currentUser.id}` : 'render_api_key'
-      const localKey = typeof window !== 'undefined' ? (localStorage.getItem(userKeyStorage) || (isMaster ? localStorage.getItem('render_api_key') : '')) : null
-
-      let effectiveKey = localKey || ''
-      let serviceId = ''
-
-      if (isMaster && !effectiveKey) {
-        effectiveKey = defaultMasterKey
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('render_api_key', defaultMasterKey)
-        }
+      const rawLocal = typeof window !== 'undefined'
+        ? (localStorage.getItem(userKeyStorage) || (isMaster ? localStorage.getItem('render_api_key') : ''))
+        : ''
+      const localKey = getUsableKey(rawLocal || '')
+      if (typeof window !== 'undefined' && rawLocal && rawLocal.includes('****')) {
+        localStorage.removeItem(userKeyStorage)
+        if (isMaster) localStorage.removeItem('render_api_key')
       }
 
-      // Se for master ou tiver backend configurado
-      if (isMaster || effectiveKey) {
+      let serviceId = ''
+      let backendConfigured = false
+
+      if (isMaster || localKey) {
         const res = await fetch(`${apiUrl}/api/render/config`).catch(() => null)
-        const cfg = res && res.ok ? await res.json() : null
-        if (cfg?.apiKey && isMaster) {
-          effectiveKey = cfg.apiKey
-        }
+        const cfg = res && res.ok ? await res.json().catch(() => null) : null
+        backendConfigured = Boolean(cfg?.hasApiKey || cfg?.configured)
         serviceId = cfg?.serviceId || ''
       }
 
-      if (effectiveKey) {
-        setApiKey(effectiveKey)
+      setHasBackendKey(backendConfigured)
+
+      if (localKey || backendConfigured) {
+        setApiKey(localKey)
         setKeyStatus('valid')
         if (isMaster) {
-          setKeyUser({ name: 'Jose Vinicius Lourenço', email: 'vviniciuslourenco@gmail.com' })
+          setKeyUser({ name: currentUser?.name || 'Admin', email: currentUser?.email || '' })
         }
-        await fetchServices(effectiveKey, serviceId)
+        await fetchServices(localKey, serviceId, backendConfigured)
       } else {
         setApiKey('')
         setKeyStatus('idle')
@@ -173,18 +180,19 @@ export function RenderDeploymentsView({ server, currentUser, doAction }: RenderD
       }
     } catch (e: any) {
       console.warn('Erro ao carregar configs do Render:', e.message)
-      if (isMaster) {
-        await fetchServices(defaultMasterKey)
-      }
+      setServices(isMaster ? DEFAULT_RENDER_SERVICES : [])
     } finally {
       setLoading(false)
     }
   }
 
-  const fetchServices = async (token = '', initialServiceId = '') => {
+  const fetchServices = async (token = '', initialServiceId = '', backendConfigured = hasBackendKey) => {
     const userKeyStorage = currentUser?.id ? `render_api_key_${currentUser.id}` : 'render_api_key'
-    const key = token || apiKey || (typeof window !== 'undefined' ? (localStorage.getItem(userKeyStorage) || (isMaster ? localStorage.getItem('render_api_key') : '')) : '') || (isMaster ? defaultMasterKey : '')
-    if (!key) {
+    const storedKey = typeof window !== 'undefined'
+      ? (localStorage.getItem(userKeyStorage) || (isMaster ? localStorage.getItem('render_api_key') : ''))
+      : ''
+    const key = getUsableKey(token) || getUsableKey(apiKey) || getUsableKey(storedKey || '')
+    if (!key && !backendConfigured) {
       setServices([])
       return
     }
@@ -192,21 +200,25 @@ export function RenderDeploymentsView({ server, currentUser, doAction }: RenderD
     try {
       setError('')
       let serviceList: any[] = []
+      let fetchErr = ''
 
       // 1. Tenta buscar via backend CloudOps
       const res = await fetch(`${apiUrl}/api/render/services`, {
-        headers: { 'x-render-key': key }
+        headers: key ? { 'x-render-key': key } : {}
       }).catch(() => null)
 
       if (res && res.ok) {
-        const result = await res.json()
+        const result = await res.json().catch(() => ({}))
         if (Array.isArray(result.services) && result.services.length > 0) {
           serviceList = result.services
         }
+      } else {
+        const errBody = res ? await res.json().catch(() => ({})) : {}
+        fetchErr = errBody?.error || (res ? `Erro HTTP ${res.status} ao consultar serviços do Render.` : 'Falha de conexão ao consultar serviços do Render.')
       }
 
-      // 2. Se backend não retornou, busca direto na API oficial do Render
-      if (serviceList.length === 0) {
+      // 2. Se backend não retornou e há chave pessoal explícita, busca direto na API oficial do Render
+      if (serviceList.length === 0 && key) {
         try {
           const directRes = await fetch('https://api.render.com/v1/services?limit=20', {
             headers: {
@@ -241,45 +253,72 @@ export function RenderDeploymentsView({ server, currentUser, doAction }: RenderD
         const targetId = initialServiceId || selectedServiceId || serviceList[0]?.id || ''
         setSelectedServiceId(targetId)
         if (targetId) {
-          fetchDeploys(targetId, key)
+          fetchDeploys(targetId, key, backendConfigured)
         }
       } else {
+        if (fetchErr) {
+          setError(fetchErr)
+          doAction(fetchErr)
+        }
         setServices(isMaster ? DEFAULT_RENDER_SERVICES : [])
         setSelectedServiceId(prev => prev || (isMaster ? DEFAULT_RENDER_SERVICES[0].id : ''))
       }
     } catch (e: any) {
       console.warn('Fallback para serviços locais:', e.message)
+      const msg = e?.message || 'Erro ao consultar serviços do Render.'
+      setError(msg)
+      doAction(msg)
       setServices(isMaster ? DEFAULT_RENDER_SERVICES : [])
     }
   }
 
-  const fetchDeploys = async (serviceId: string, token = '') => {
+  const fetchDeploys = async (serviceId: string, token = '', backendConfigured = hasBackendKey) => {
     if (!serviceId) return
     const userKeyStorage = currentUser?.id ? `render_api_key_${currentUser.id}` : 'render_api_key'
-    const key = token || apiKey || (typeof window !== 'undefined' ? (localStorage.getItem(userKeyStorage) || (isMaster ? localStorage.getItem('render_api_key') : '')) : '') || (isMaster ? defaultMasterKey : '')
-    if (!key) return
+    const storedKey = typeof window !== 'undefined'
+      ? (localStorage.getItem(userKeyStorage) || (isMaster ? localStorage.getItem('render_api_key') : ''))
+      : ''
+    const key = getUsableKey(token) || getUsableKey(apiKey) || getUsableKey(storedKey || '')
+    if (!key && !backendConfigured) return
     try {
+      let fetchErr = ''
       const res = await fetch(`${apiUrl}/api/render/services/${serviceId}/deploys?limit=8`, {
-        headers: { 'x-render-key': key }
+        headers: key ? { 'x-render-key': key } : {}
       }).catch(() => null)
       if (res && res.ok) {
-        const data = await res.json()
-        setDeploysData(data)
-        return
+        const data = await res.json().catch(() => null)
+        if (data) {
+          setDeploysData(data)
+          return
+        }
+      } else {
+        const errBody = res ? await res.json().catch(() => ({})) : {}
+        fetchErr = errBody?.error || (res ? `Erro HTTP ${res.status} ao carregar deploys do Render.` : 'Falha de conexão ao carregar deploys do Render.')
       }
 
-      const directRes = await fetch(`https://api.render.com/v1/services/${serviceId}/deploys?limit=8`, {
-        headers: {
-          'Authorization': `Bearer ${key}`,
-          'Accept': 'application/json'
+      if (key) {
+        const directRes = await fetch(`https://api.render.com/v1/services/${serviceId}/deploys?limit=8`, {
+          headers: {
+            'Authorization': `Bearer ${key}`,
+            'Accept': 'application/json'
+          }
+        }).catch(() => null)
+        if (directRes && directRes.ok) {
+          const data = await directRes.json()
+          setDeploysData(data)
+          return
         }
-      }).catch(() => null)
-      if (directRes && directRes.ok) {
-        const data = await directRes.json()
-        setDeploysData(data)
+      }
+
+      if (fetchErr) {
+        setError(fetchErr)
+        doAction(fetchErr)
       }
     } catch (e: any) {
       console.warn('Erro ao buscar deploys:', e.message)
+      const msg = e?.message || 'Erro ao buscar deploys do Render.'
+      setError(msg)
+      doAction(msg)
     }
   }
 
@@ -287,12 +326,19 @@ export function RenderDeploymentsView({ server, currentUser, doAction }: RenderD
     try {
       setCronLoading(true)
       const res = await fetch(`${apiUrl}/api/cron/jobs`)
-      const data = await res.json()
-      if (Array.isArray(data.jobs)) {
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && Array.isArray(data.jobs)) {
         setCronJobs(data.jobs)
+      } else if (!res.ok) {
+        const msg = data?.error || `Erro HTTP ${res.status} ao carregar cron jobs.`
+        setError(msg)
+        doAction(msg)
       }
     } catch (e: any) {
       console.warn('Erro ao buscar cron jobs:', e.message)
+      const msg = e?.message || 'Erro ao buscar cron jobs.'
+      setError(msg)
+      doAction(msg)
     } finally {
       setCronLoading(false)
     }
@@ -316,21 +362,24 @@ export function RenderDeploymentsView({ server, currentUser, doAction }: RenderD
     setDeploying(true)
     doAction('Disparando novo deploy no Render...')
     try {
-      const key = apiKey || localStorage.getItem('render_api_key') || ''
+      const userKeyStorage = currentUser?.id ? `render_api_key_${currentUser.id}` : 'render_api_key'
+      const storedKey = typeof window !== 'undefined'
+        ? (localStorage.getItem(userKeyStorage) || (isMaster ? localStorage.getItem('render_api_key') : ''))
+        : ''
+      const key = getUsableKey(apiKey) || getUsableKey(storedKey || '')
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (key) headers['x-render-key'] = key
       const res = await fetch(`${apiUrl}/api/render/services/${selectedServiceId}/deploys`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-render-key': key
-        },
+        headers,
         body: JSON.stringify({ clearCache })
       })
-      const json = await res.json()
-      if (json.success) {
+      const json = await res.json().catch(() => ({}))
+      if (res.ok && json.success) {
         doAction('✅ Deploy iniciado com sucesso no Render!')
         setTimeout(() => fetchDeploys(selectedServiceId), 2500)
       } else {
-        doAction(`Erro no deploy: ${json.error || 'Falha na requisição'}`)
+        doAction(`Erro no deploy: ${json.error || `HTTP ${res.status}`}`)
       }
     } catch (e: any) {
       doAction(`Erro: ${e.message}`)
@@ -344,19 +393,22 @@ export function RenderDeploymentsView({ server, currentUser, doAction }: RenderD
     setRestarting(true)
     doAction('Enviando sinal de reinicialização para o Render...')
     try {
-      const key = apiKey || localStorage.getItem('render_api_key') || ''
+      const userKeyStorage = currentUser?.id ? `render_api_key_${currentUser.id}` : 'render_api_key'
+      const storedKey = typeof window !== 'undefined'
+        ? (localStorage.getItem(userKeyStorage) || (isMaster ? localStorage.getItem('render_api_key') : ''))
+        : ''
+      const key = getUsableKey(apiKey) || getUsableKey(storedKey || '')
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (key) headers['x-render-key'] = key
       const res = await fetch(`${apiUrl}/api/render/services/${selectedServiceId}/restart`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-render-key': key
-        }
+        headers
       })
-      const json = await res.json()
-      if (json.success) {
+      const json = await res.json().catch(() => ({}))
+      if (res.ok && json.success) {
         doAction('✅ Serviço reiniciado com sucesso no Render!')
       } else {
-        doAction(`Erro ao reiniciar: ${json.error || 'Falha'}`)
+        doAction(`Erro ao reiniciar: ${json.error || `HTTP ${res.status}`}`)
       }
     } catch (e: any) {
       doAction(`Erro: ${e.message}`)
@@ -380,9 +432,9 @@ export function RenderDeploymentsView({ server, currentUser, doAction }: RenderD
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ apiKey: trimmed })
       })
-      const testJson = await testRes.json()
+      const testJson = await testRes.json().catch(() => ({}))
 
-      if (testJson.valid) {
+      if (testRes.ok && testJson.valid) {
         setKeyStatus('valid')
         setKeyUser(testJson.user)
         if (typeof window !== 'undefined') {
@@ -393,11 +445,18 @@ export function RenderDeploymentsView({ server, currentUser, doAction }: RenderD
 
         // Se for o master, sincroniza com config global do backend
         if (isMaster) {
-          await fetch(`${apiUrl}/api/render/config`, {
+          const cfgRes = await fetch(`${apiUrl}/api/render/config`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ apiKey: trimmed, serviceId: selectedServiceId })
           })
+          const cfgJson = await cfgRes.json().catch(() => ({}))
+          if (!cfgRes.ok) {
+            const msg = cfgJson.error || `Erro HTTP ${cfgRes.status} ao salvar configuração do Render.`
+            setError(msg)
+            doAction(msg)
+            return
+          }
         }
 
         setSaveSuccess(true)
@@ -479,11 +538,20 @@ export function RenderDeploymentsView({ server, currentUser, doAction }: RenderD
 
   const handleDeleteCron = async (id: string) => {
     try {
-      await fetch(`${apiUrl}/api/cron/jobs/${id}`, { method: 'DELETE' }).catch(() => null)
+      const res = await fetch(`${apiUrl}/api/cron/jobs/${id}`, { method: 'DELETE' })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || json.success === false) {
+        const msg = json.error || `Erro HTTP ${res.status} ao remover Cron Job.`
+        setError(msg)
+        doAction(msg)
+        return
+      }
       setCronJobs(prev => prev.filter(j => j.id !== id))
       doAction('Cron Job removido.')
     } catch (e: any) {
-      doAction(`Erro: ${e.message}`)
+      const msg = `Erro: ${e.message}`
+      setError(msg)
+      doAction(msg)
     }
   }
 
@@ -1075,7 +1143,8 @@ export function RenderDeploymentsView({ server, currentUser, doAction }: RenderD
               <div>
                 <label className="text-[11px] text-[#6F8387] block mb-1">Senha</label>
                 <input
-                  type="text"
+                  type="password"
+                  placeholder="Digite a senha do MySQL"
                   value={mysqlConfig.password}
                   onChange={(e) => setMysqlConfig({ ...mysqlConfig, password: e.target.value })}
                   className="w-full px-3 py-2 text-xs rounded-xl bg-[#080B0D] border border-[#223136] text-[#D9E2E1]"

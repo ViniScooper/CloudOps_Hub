@@ -1,8 +1,44 @@
 'use client'
 
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react'
-import { Server as ServerType, ContainerItem, BucketItem, ProxyHost, CurrentUser, ScraperData } from '../types'
+import React, { createContext, useContext, useState, useEffect, useRef, ReactNode } from 'react'
+import { Server as ServerType, ContainerItem, BucketItem, ProxyHost, CurrentUser, ScraperData, DockerAction } from '../types'
 import { getApiUrl } from '../lib/api'
+import {
+  getActiveServerStorageKey,
+  getContainersStorageKey,
+  getNodeProfile,
+  getProxiesStorageKey,
+  getServersStorageKey,
+  isOracleProdNode,
+  isS23Node,
+  nodeHasCapability,
+} from '../lib/nodeCapabilities'
+
+export function isAdminOrMaster(user?: CurrentUser | null): boolean {
+  return (
+    user?.role === 'admin' ||
+    user?.role === 'master' ||
+    (user?.email || '').trim().toLowerCase() === 'vviniciuslourenco@gmail.com'
+  )
+}
+
+export const ADMIN_ONLY_TABS = new Set([
+  'Monitoramento & Logs',
+  'Odisseu AI',
+  'Conectores Hub',
+  'Tunnels',
+  'Storage',
+  'Cofre & Variáveis',
+  'Variáveis (.env)',
+  'Deploy',
+  'Vercel Frontend',
+  'Render Backend',
+  'Robôs & Bots da VM',
+  'VM Scraper',
+  'Migração Multi-Cloud',
+  'Usuários & Aprovações',
+  'Aprovações & Usuários',
+])
 
 export const initialServers: ServerType[] = [
   { id: 'oracle-prod', name: 'instance-bytedata', provider: 'Oracle Cloud (Always Free)', region: 'sa-saopaulo-1 (GRU)', ip: '137.131.185.243', status: 'Healthy', type: 'AMD EPYC (2 vCPUs)', cpu: '18', ram: '42', ramUsed: '401', ramTotal: '956', cacheUsed: '233', cachePct: '24', disk: '34', diskUsed: '15', diskTotal: '45', color: 'oracle' },
@@ -77,11 +113,12 @@ interface WorkspaceContextType {
   setScraperLoading: (loading: boolean) => void
   handleDropCaches: () => Promise<void>
   handleSwitchServer: (item: ServerType) => void
-  handleDockerAction: (containerName: string, action: 'start' | 'stop' | 'restart' | 'kill') => Promise<void>
+  handleDockerAction: (containerName: string, action: DockerAction) => Promise<void>
   fetchLiveContainers: (targetServer?: ServerType | null) => Promise<void>
   fetchLiveSystemMetrics: (targetServer?: ServerType | null) => Promise<void>
   fetchLiveNginxHosts: (targetServer?: ServerType | null) => Promise<void>
   isMasterUser: boolean
+  isAdminUser: boolean
 }
 
 const WorkspaceContext = createContext<WorkspaceContextType | undefined>(undefined)
@@ -108,6 +145,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [isDroppingCache, setIsDroppingCache] = useState(false)
   const [pendingRequestsCount, setPendingRequestsCount] = useState(0)
 
+  const activeServerIdRef = useRef<string | null>(null)
+  const containersAbortRef = useRef<AbortController | null>(null)
+  const metricsAbortRef = useRef<AbortController | null>(null)
+  const nginxAbortRef = useRef<AbortController | null>(null)
+
+  const isAdminUser = isAdminOrMaster(currentUser)
+  const isMasterUser = isAdminUser
+
   const [scraperData, setScraperData] = useState<ScraperData>({
     isRunning: false,
     status: 'Idle',
@@ -127,8 +172,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setTimeout(() => setAction(''), 2500)
   }
 
-  // Polling do status do Scraper
+  // Polling do status do Scraper (somente admin/master)
   useEffect(() => {
+    if (!currentUser || !isAdminUser) return
+
     const fetchScraperStatus = async () => {
       if (!localStorage.getItem('cloudops_token') && !sessionStorage.getItem('cloudops_token')) return
       try {
@@ -143,7 +190,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     fetchScraperStatus()
     const interval = setInterval(fetchScraperStatus, 3000)
     return () => clearInterval(interval)
-  }, [])
+  }, [currentUser, isAdminUser])
+
+  // Guarda de rota RBAC para impedir abas admin para usuários padrão
+  useEffect(() => {
+    if ((!currentUser || !isAdminUser) && ADMIN_ONLY_TABS.has(active)) {
+      setActive('Dashboard')
+    }
+  }, [currentUser, isAdminUser, active])
 
   // Validação ativa da sessão
   useEffect(() => {
@@ -187,14 +241,115 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     validateActiveSession()
   }, [])
 
+  function applyServerState(targetServer: ServerType | null, isMasterFlag: boolean) {
+    activeServerIdRef.current = targetServer?.id ?? null
+    setServer(targetServer)
+
+    if (!targetServer) {
+      setContainers([])
+      setProxyHosts([])
+      setBuckets([])
+      return
+    }
+
+    const profile = getNodeProfile(targetServer)
+    if (profile.isS23) {
+      setContainers([])
+      setProxyHosts([])
+      setBuckets([])
+    } else if (profile.isMicro) {
+      const savedContainers = typeof window !== 'undefined' ? localStorage.getItem(getContainersStorageKey(targetServer)) : null
+      if (savedContainers) {
+        try { setContainers(JSON.parse(savedContainers)) } catch { setContainers([]) }
+      } else {
+        setContainers([
+          {
+            name: 'nginx-proxy',
+            image: 'nginx:alpine',
+            port: '80:80, 443:443',
+            status: 'Running',
+            cpu: '0.1%',
+            memory: '6.5 MB',
+            color: 'emerald'
+          }
+        ])
+      }
+      const savedProxies = typeof window !== 'undefined' ? localStorage.getItem(getProxiesStorageKey(targetServer)) : null
+      if (savedProxies) {
+        try { setProxyHosts(JSON.parse(savedProxies)) } catch { setProxyHosts([]) }
+      } else {
+        setProxyHosts([
+          {
+            domain: '137.131.187.54',
+            forward: '127.0.0.1:80',
+            ssl: 'Nginx Edge Proxy',
+            status: 'Active'
+          }
+        ])
+      }
+      setBuckets([])
+    } else if (profile.isOracleProd && isMasterFlag) {
+      const savedContainers =
+        typeof window !== 'undefined'
+          ? localStorage.getItem(getContainersStorageKey(targetServer)) || localStorage.getItem('cloudops_containers')
+          : null
+      if (savedContainers) {
+        try { setContainers(JSON.parse(savedContainers)) } catch { setContainers(initialContainers) }
+      } else {
+        setContainers(initialContainers)
+      }
+
+      const savedBuckets = typeof window !== 'undefined' ? localStorage.getItem('cloudops_buckets') : null
+      if (savedBuckets) {
+        try { setBuckets(JSON.parse(savedBuckets)) } catch { setBuckets(initialBuckets) }
+      } else {
+        setBuckets(initialBuckets)
+      }
+
+      const savedProxies =
+        typeof window !== 'undefined'
+          ? localStorage.getItem(getProxiesStorageKey(targetServer)) || localStorage.getItem('cloudops_proxies')
+          : null
+      if (savedProxies) {
+        try { setProxyHosts(JSON.parse(savedProxies)) } catch { setProxyHosts(initialProxies) }
+      } else {
+        setProxyHosts(initialProxies)
+      }
+    } else {
+      const savedContainers = typeof window !== 'undefined' ? localStorage.getItem(getContainersStorageKey(targetServer)) : null
+      if (savedContainers) {
+        try { setContainers(JSON.parse(savedContainers)) } catch { setContainers([]) }
+      } else {
+        setContainers([])
+      }
+      const savedProxies = typeof window !== 'undefined' ? localStorage.getItem(getProxiesStorageKey(targetServer)) : null
+      if (savedProxies) {
+        try { setProxyHosts(JSON.parse(savedProxies)) } catch { setProxyHosts([]) }
+      } else {
+        setProxyHosts([])
+      }
+      setBuckets([])
+    }
+
+    fetchLiveSystemMetrics(targetServer)
+    if (nodeHasCapability(targetServer, 'docker')) {
+      fetchLiveContainers(targetServer)
+    }
+    if (nodeHasCapability(targetServer, 'nginx')) {
+      fetchLiveNginxHosts(targetServer)
+    }
+  }
+
   // Carrega servidores e configurações associadas ao usuário
   useEffect(() => {
-    try {
-      const u = currentUser
-      const isMaster = (u?.email || '').trim().toLowerCase() === 'vviniciuslourenco@gmail.com'
+    let cancelled = false
+    const u = currentUser
+    const isMaster = isAdminOrMaster(u)
+    const storageKey = getServersStorageKey(u, isMaster)
+    const activeServerKey = getActiveServerStorageKey(u)
 
-      let activeServers = isMaster ? initialServers : []
-      const storageKey = isMaster ? 'cloudops_servers' : `cloudops_servers_${u?.id || u?.email || 'guest'}`
+    let activeServers: ServerType[] = isMaster ? [...initialServers] : []
+    try {
       const savedServers = typeof window !== 'undefined' ? localStorage.getItem(storageKey) : null
       if (savedServers) {
         try {
@@ -212,120 +367,144 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
       setServerList(activeServers)
 
+      const savedActiveId = typeof window !== 'undefined' ? localStorage.getItem(activeServerKey) : null
       if (activeServers.length > 0) {
-        const savedActiveId = localStorage.getItem('cloudops_active_server_id')
-        const targetServer = (savedActiveId && activeServers.find(s => s.id === savedActiveId || s.name === savedActiveId || s.ip === savedActiveId)) || activeServers[0]
-        setServer(targetServer)
-
-        const isS23 = targetServer?.id === 's23fe-homelab'
-        const isVirgin = targetServer?.id === 'oracle-micro-02' || targetServer?.ip === '137.131.187.54' || targetServer?.name === 'cloudops-micro-02'
-        if (isS23) {
-          setContainers([])
-          setProxyHosts([])
-          setBuckets([])
-        } else if (isVirgin) {
-          setContainers([
-            {
-              name: 'nginx-proxy',
-              image: 'nginx:alpine',
-              port: '80:80, 443:443',
-              status: 'Running',
-              cpu: '0.1%',
-              memory: '6.5 MB',
-              color: 'emerald'
-            }
-          ])
-          setProxyHosts([
-            {
-              domain: '137.131.187.54',
-              forward: '127.0.0.1:80',
-              ssl: 'Nginx Edge Proxy',
-              status: 'Active'
-            }
-          ])
-          setBuckets([])
-        } else {
-          const savedContainers = localStorage.getItem(`cloudops_containers_${targetServer.id}`) || localStorage.getItem('cloudops_containers')
-          if (savedContainers) {
-            try { setContainers(JSON.parse(savedContainers)) } catch { setContainers(initialContainers) }
-          } else {
-            setContainers(isMaster ? initialContainers : [])
-          }
-
-          const savedBuckets = localStorage.getItem('cloudops_buckets')
-          if (savedBuckets) {
-            try { setBuckets(JSON.parse(savedBuckets)) } catch { setBuckets(initialBuckets) }
-          } else {
-            setBuckets(isMaster ? initialBuckets : [])
-          }
-
-          const savedProxies = localStorage.getItem(`cloudops_proxies_${targetServer.id}`) || localStorage.getItem('cloudops_proxies')
-          if (savedProxies) {
-            try { setProxyHosts(JSON.parse(savedProxies)) } catch { setProxyHosts(initialProxies) }
-          } else {
-            setProxyHosts(isMaster ? initialProxies : [])
-          }
-        }
-
-        if (targetServer) {
-          fetchLiveSystemMetrics(targetServer)
-          fetchLiveContainers(targetServer)
-          fetchLiveNginxHosts(targetServer)
-        }
+        const targetServer =
+          (savedActiveId && activeServers.find(s => s.id === savedActiveId || s.name === savedActiveId || s.ip === savedActiveId)) ||
+          activeServers[0]
+        applyServerState(targetServer, isMaster)
       } else {
-        setServer(null)
-        setContainers([])
-        setBuckets([])
-        setProxyHosts([])
+        applyServerState(null, isMaster)
       }
 
-      const savedOci = localStorage.getItem('cloudops_oci')
-      if (savedOci) {
-        try { setOciCreds(JSON.parse(savedOci)) } catch {}
+      if (isMaster && typeof window !== 'undefined') {
+        const savedOci = localStorage.getItem('cloudops_oci')
+        if (savedOci) {
+          try { setOciCreds(JSON.parse(savedOci)) } catch {}
+        }
+      } else {
+        setOciCreds(null)
       }
     } catch (e) {
       console.error('Erro ao ler localStorage', e)
+    }
+
+    const token =
+      typeof window !== 'undefined'
+        ? localStorage.getItem('cloudops_token') || sessionStorage.getItem('cloudops_token')
+        : null
+
+    if (u && token) {
+      ;(async () => {
+        try {
+          const res = await fetch(getApiUrl('/api/user/servers'))
+          if (!res.ok || cancelled) return
+          const data = await res.json().catch(() => ({}))
+          if (cancelled || !data.success || !Array.isArray(data.servers)) return
+
+          const normalized: ServerType[] = data.servers.map((srv: any) => ({
+            id: srv.id,
+            name: srv.name,
+            provider: srv.provider || 'VPS / Nuvem Própria',
+            region: srv.region || 'Custom SSH',
+            ip: srv.ip,
+            port: srv.port || 22,
+            sshPort: srv.port || 22,
+            user: srv.user || 'ubuntu',
+            sshUser: srv.user || 'ubuntu',
+            status: srv.status || 'Healthy',
+            type: srv.type || 'Linux SSH',
+            cpu: srv.cpu || '0',
+            ram: srv.ram || '0',
+            ramUsed: srv.ramUsed || '0',
+            ramTotal: srv.ramTotal || '0',
+            disk: srv.disk || '0',
+            diskUsed: srv.diskUsed || '0',
+            diskTotal: srv.diskTotal || '0',
+            color: srv.color || 'oracle',
+          }))
+
+          if (cancelled) return
+          const mergedMap = new Map<string, ServerType>()
+          for (const s of activeServers) mergedMap.set(s.id, s)
+          for (const s of normalized) {
+            if (!mergedMap.has(s.id)) mergedMap.set(s.id, s)
+          }
+          const merged = Array.from(mergedMap.values())
+          setServerList(merged)
+          try {
+            localStorage.setItem(storageKey, JSON.stringify(merged))
+          } catch {}
+
+          if (!activeServerIdRef.current && merged.length > 0) {
+            const savedActiveId = localStorage.getItem(activeServerKey)
+            const targetServer =
+              (savedActiveId && merged.find(s => s.id === savedActiveId || s.name === savedActiveId)) ||
+              merged[0]
+            applyServerState(targetServer, isMaster)
+          }
+        } catch {}
+      })()
+    }
+
+    return () => {
+      cancelled = true
     }
   }, [currentUser])
 
   async function fetchLiveContainers(targetServer?: ServerType | null) {
     const s = targetServer || server
     if (!s) return
-    if (s.id === 's23fe-homelab') {
+    if (!nodeHasCapability(s, 'docker')) {
       setContainers([])
       return
     }
-    const ipParam = s.ip ? `?ip=${encodeURIComponent(s.ip)}` : ''
 
+    containersAbortRef.current?.abort()
+    const controller = new AbortController()
+    containersAbortRef.current = controller
+
+    const query = `ip=${encodeURIComponent(s.ip || '')}&serverId=${encodeURIComponent(s.id)}`
     try {
-      const res = await fetch(getApiUrl(`/api/docker/containers${ipParam}`))
+      const res = await fetch(getApiUrl(`/api/docker/containers?${query}`), { signal: controller.signal })
+      if (controller.signal.aborted || activeServerIdRef.current !== s.id) return
       if (res.ok) {
-        const data = await res.json()
+        const data = await res.json().catch(() => ({}))
+        if (controller.signal.aborted || activeServerIdRef.current !== s.id) return
         if (data.success && Array.isArray(data.containers)) {
           setContainers(data.containers)
           if (typeof window !== 'undefined' && s?.id) {
-            localStorage.setItem(`cloudops_containers_${s.id}`, JSON.stringify(data.containers))
+            localStorage.setItem(getContainersStorageKey(s), JSON.stringify(data.containers))
           }
         }
       }
-    } catch (e) {}
+    } catch (e: any) {
+      if (e?.name === 'AbortError') return
+    }
   }
 
   async function fetchLiveSystemMetrics(targetServer?: ServerType | null) {
     const s = targetServer || server
     if (!s) return
-    const endpoint = s.id === 's23fe-homelab'
-      ? '/api/servers/s23fe-metrics'
-      : `/api/system/metrics${s.ip ? `?ip=${encodeURIComponent(s.ip)}` : ''}`
+
+    metricsAbortRef.current?.abort()
+    const controller = new AbortController()
+    metricsAbortRef.current = controller
+
+    const endpoint = isS23Node(s)
+      ? `/api/servers/s23fe-metrics?serverId=${encodeURIComponent(s.id)}`
+      : `/api/system/metrics?ip=${encodeURIComponent(s.ip || '')}&serverId=${encodeURIComponent(s.id)}`
 
     try {
-      const res = await fetch(getApiUrl(endpoint))
+      const res = await fetch(getApiUrl(endpoint), { signal: controller.signal })
+      if (controller.signal.aborted || activeServerIdRef.current !== s.id) return
       if (res.ok) {
-        const data = await res.json()
+        const data = await res.json().catch(() => ({}))
+        if (controller.signal.aborted || activeServerIdRef.current !== s.id) return
         if (data.success && data.metrics) {
           const m = data.metrics
           setServer((prev: any) => {
-            if (!prev || (prev.id !== s.id && prev.ip !== s.ip)) return prev
+            if (!prev || prev.id !== s.id) return prev
             return {
               ...prev,
               cpu: m.cpu,
@@ -343,7 +522,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           })
           setServerList((prevList: any[]) =>
             prevList.map(srv => {
-              if (srv.id === s.id || srv.ip === s.ip) {
+              if (srv.id === s.id) {
                 return {
                   ...srv,
                   cpu: m.cpu,
@@ -364,58 +543,74 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           )
         }
       }
-    } catch (e) {}
+    } catch (e: any) {
+      if (e?.name === 'AbortError') return
+    }
   }
 
   async function fetchLiveNginxHosts(targetServer?: ServerType | null) {
     const s = targetServer || server
     if (!s) return
-    if (s.id === 's23fe-homelab') {
+    if (!nodeHasCapability(s, 'nginx')) {
       setProxyHosts([])
       return
     }
-    const ipParam = s.ip ? `?ip=${encodeURIComponent(s.ip)}` : ''
 
+    nginxAbortRef.current?.abort()
+    const controller = new AbortController()
+    nginxAbortRef.current = controller
+
+    const query = `ip=${encodeURIComponent(s.ip || '')}&serverId=${encodeURIComponent(s.id)}`
     try {
-      const res = await fetch(getApiUrl(`/api/nginx/hosts${ipParam}`))
+      const res = await fetch(getApiUrl(`/api/nginx/hosts?${query}`), { signal: controller.signal })
+      if (controller.signal.aborted || activeServerIdRef.current !== s.id) return
       if (res.ok) {
-        const data = await res.json()
+        const data = await res.json().catch(() => ({}))
+        if (controller.signal.aborted || activeServerIdRef.current !== s.id) return
         if (data.success && Array.isArray(data.proxies)) {
           setProxyHosts(data.proxies)
           if (typeof window !== 'undefined' && s?.id) {
-            localStorage.setItem(`cloudops_proxies_${s.id}`, JSON.stringify(data.proxies))
+            localStorage.setItem(getProxiesStorageKey(s), JSON.stringify(data.proxies))
           }
         }
       }
-    } catch (e) {}
+    } catch (e: any) {
+      if (e?.name === 'AbortError') return
+    }
   }
 
   const handleDropCaches = async () => {
+    if (!server || !nodeHasCapability(server, 'drop-caches')) {
+      doAction('Ação drop_caches não suportada neste nó.')
+      return
+    }
+    const targetId = server.id
+    const targetIp = server.ip
     setIsDroppingCache(true)
-    doAction(`Otimizando memória... executando drop_caches na VM ${server?.name || server?.ip || ''}`)
+    doAction(`Otimizando memória... executando drop_caches na VM ${server.name || targetIp || ''}`)
     try {
-      const res = await fetch(getApiUrl('/api/servers/drop-caches'), { 
+      const res = await fetch(getApiUrl('/api/servers/drop-caches'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ip: server?.ip })
+        body: JSON.stringify({ ip: targetIp, serverId: targetId })
       })
-      const data = await res.json()
-      if (data.success && data.server) {
-        setServer((prev: any) => {
-          const updated = { ...prev, ...data.server }
-          try {
-            const currentList = JSON.parse(localStorage.getItem('cloudops_servers') || '[]')
-            const newList = currentList.map((s: any) => s.id === updated.id ? { ...s, ...data.server } : s)
-            if (newList.length > 0) {
-              localStorage.setItem('cloudops_servers', JSON.stringify(newList))
-              setServerList(newList)
-            }
-          } catch (e) {}
-          return updated
-        })
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.success && data.server) {
+        if (activeServerIdRef.current === targetId) {
+          setServer(prev => (prev && prev.id === targetId ? { ...prev, ...data.server } : prev))
+        }
+        setServerList(prevList => prevList.map(s => (s.id === targetId ? { ...s, ...data.server } : s)))
+        try {
+          const storageKey = getServersStorageKey(currentUser, isAdminUser)
+          const currentList = JSON.parse(localStorage.getItem(storageKey) || '[]')
+          if (Array.isArray(currentList) && currentList.length > 0) {
+            const newList = currentList.map((s: any) => (s.id === targetId ? { ...s, ...data.server } : s))
+            localStorage.setItem(storageKey, JSON.stringify(newList))
+          }
+        } catch {}
         doAction('Memória RAM otimizada! Cache do kernel liberado com sucesso.')
       } else {
-        doAction(`Erro ao liberar cache: ${data.error || 'Falha na resposta'}`)
+        doAction(`Erro ao liberar cache: ${data.error || `HTTP ${res.status}`}`)
       }
     } catch (err: any) {
       doAction(`Erro ao conectar com o backend: ${err.message}`)
@@ -425,113 +620,35 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }
 
   const handleSwitchServer = (item: ServerType) => {
-    setServer(item)
+    activeServerIdRef.current = item.id
     setServerMenu(false)
     setTopbarServerMenu(false)
     if (typeof window !== 'undefined') {
-      localStorage.setItem('cloudops_active_server_id', item.id)
+      localStorage.setItem(getActiveServerStorageKey(currentUser), item.id)
     }
     doAction(`Contexto alterado para ${item.name}`)
-
-    const isS23 = item.id === 's23fe-homelab'
-    const isVirgin = item.id === 'oracle-micro-02' || item.ip === '137.131.187.54' || item.name === 'cloudops-micro-02'
-
-    if (isS23) {
-      setContainers([])
-      setProxyHosts([])
-      setBuckets([])
-    } else if (isVirgin) {
-      const savedContainers = localStorage.getItem(`cloudops_containers_${item.id}`)
-      if (savedContainers) {
-        try { setContainers(JSON.parse(savedContainers)) } catch (e) {
-          setContainers([
-            {
-              name: 'nginx-proxy',
-              image: 'nginx:alpine',
-              port: '80:80, 443:443',
-              status: 'Running',
-              cpu: '0.1%',
-              memory: '6.5 MB',
-              color: 'emerald'
-            }
-          ])
-        }
-      } else {
-        setContainers([
-          {
-            name: 'nginx-proxy',
-            image: 'nginx:alpine',
-            port: '80:80, 443:443',
-            status: 'Running',
-            cpu: '0.1%',
-            memory: '6.5 MB',
-            color: 'emerald'
-          }
-        ])
-      }
-
-      const savedProxies = localStorage.getItem(`cloudops_proxies_${item.id}`)
-      if (savedProxies) {
-        try { setProxyHosts(JSON.parse(savedProxies)) } catch (e) {
-          setProxyHosts([
-            {
-              domain: '137.131.187.54',
-              forward: '127.0.0.1:80',
-              ssl: 'Nginx Edge Proxy',
-              status: 'Active'
-            }
-          ])
-        }
-      } else {
-        setProxyHosts([
-          {
-            domain: '137.131.187.54',
-            forward: '127.0.0.1:80',
-            ssl: 'Nginx Edge Proxy',
-            status: 'Active'
-          }
-        ])
-      }
-      setBuckets([])
-      fetchLiveContainers(item)
-      fetchLiveSystemMetrics(item)
-      fetchLiveNginxHosts(item)
-    } else {
-      const isMaster = (currentUser?.email || '').trim().toLowerCase() === 'vviniciuslourenco@gmail.com'
-      const savedContainers = localStorage.getItem(`cloudops_containers_${item.id}`)
-      if (savedContainers) {
-        try { setContainers(JSON.parse(savedContainers)) } catch (e) { setContainers(isMaster ? initialContainers : []) }
-      } else {
-        setContainers(isMaster ? initialContainers : [])
-      }
-      const savedProxies = localStorage.getItem(`cloudops_proxies_${item.id}`)
-      if (savedProxies) {
-        try { setProxyHosts(JSON.parse(savedProxies)) } catch (e) { setProxyHosts(isMaster ? initialProxies : []) }
-      } else {
-        setProxyHosts(isMaster ? initialProxies : [])
-      }
-      setBuckets(isMaster ? initialBuckets : [])
-      fetchLiveContainers(item)
-      fetchLiveSystemMetrics(item)
-      fetchLiveNginxHosts(item)
-    }
+    applyServerState(item, isAdminUser)
   }
 
-  const handleDockerAction = async (containerName: string, dockerAction: 'start' | 'stop' | 'restart' | 'kill') => {
-    const actionLabel = dockerAction === 'start' ? 'Iniciando' : dockerAction === 'stop' ? 'Parando' : 'Reiniciando'
+  const handleDockerAction = async (containerName: string, dockerAction: DockerAction) => {
+    if (!server || !nodeHasCapability(server, 'docker')) {
+      doAction('Docker não disponível neste nó.')
+      return
+    }
+    const actionLabel = dockerAction === 'start' ? 'Iniciando' : dockerAction === 'stop' ? 'Parando' : dockerAction === 'pause' ? 'Pausando' : dockerAction === 'unpause' ? 'Retomando' : 'Reiniciando'
     doAction(`${actionLabel} container ${containerName}...`)
     try {
       const res = await fetch(getApiUrl('/api/docker/action'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ container: containerName, action: dockerAction, ip: server?.ip })
+        body: JSON.stringify({ container: containerName, action: dockerAction, ip: server.ip, serverId: server.id })
       })
-      const data = await res.json()
-      if (data.success) {
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.success) {
         doAction(`✅ Container ${containerName}: ${dockerAction} executado com sucesso! (Status: ${data.status})`)
         setContainers(prev => prev.map(c => {
           if (c.name === containerName) {
-            const isUp = dockerAction === 'start' || (dockerAction === 'restart' && data.status !== 'exited')
+            const isUp = dockerAction === 'start' || dockerAction === 'unpause' || (dockerAction === 'restart' && data.status !== 'exited')
             return {
               ...c,
               status: isUp ? 'Running' : 'Exited',
@@ -541,7 +658,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           return c
         }))
       } else {
-        doAction(`Erro ao executar ${dockerAction}: ${data.error || 'Falha na resposta'}`)
+        doAction(`Erro ao executar ${dockerAction}: ${data.error || `HTTP ${res.status}`}`)
       }
     } catch (err: any) {
       doAction(`Falha na requisição Docker: ${err.message}`)
@@ -554,26 +671,33 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
     if (active === 'Dashboard') {
       fetchLiveSystemMetrics(server)
-      fetchLiveContainers(server)
+      if (nodeHasCapability(server, 'docker')) {
+        fetchLiveContainers(server)
+      }
       const interval = setInterval(() => {
         fetchLiveSystemMetrics(server)
       }, 15000)
-      return () => clearInterval(interval)
+      return () => {
+        clearInterval(interval)
+        metricsAbortRef.current?.abort()
+        containersAbortRef.current?.abort()
+      }
     } else if (active === 'Docker') {
       fetchLiveContainers(server)
+      return () => {
+        containersAbortRef.current?.abort()
+      }
     } else if (active === 'Nginx') {
       fetchLiveNginxHosts(server)
+      return () => {
+        nginxAbortRef.current?.abort()
+      }
     }
   }, [active, server?.id, server?.ip])
 
   // Checagem de solicitações pendentes de acesso (apenas autenticado como admin)
   useEffect(() => {
-    const isAdmin =
-      currentUser?.role === 'admin' ||
-      currentUser?.role === 'master' ||
-      (currentUser?.email || '').trim().toLowerCase() === 'vviniciuslourenco@gmail.com'
-
-    if (!currentUser || !isAdmin) {
+    if (!currentUser || !isAdminUser) {
       setPendingRequestsCount(0)
       return
     }
@@ -594,9 +718,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     checkRequests()
     const timer = setInterval(checkRequests, 10000)
     return () => clearInterval(timer)
-  }, [currentUser])
-
-  const isMasterUser = (currentUser?.email || '').trim().toLowerCase() === 'vviniciuslourenco@gmail.com'
+  }, [currentUser, isAdminUser])
 
   return (
     <WorkspaceContext.Provider
@@ -646,7 +768,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         fetchLiveContainers,
         fetchLiveSystemMetrics,
         fetchLiveNginxHosts,
-        isMasterUser
+        isMasterUser,
+        isAdminUser
       }}
     >
       {children}

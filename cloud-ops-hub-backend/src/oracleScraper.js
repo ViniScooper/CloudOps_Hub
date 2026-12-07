@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const https = require('https');
 const crypto = require('crypto');
 const { getCoreSecretSync } = require('./secretProvider');
@@ -12,14 +13,19 @@ function sendWhatsAppNotification(message) {
     return Promise.resolve({ success: false, error: 'WHATSAPP_PHONE/APIKEY não configurados no cofre.' });
   }
   const encodedText = encodeURIComponent(message);
-  const url = `https://api.callmebot.com/whatsapp.php?phone=${phone}&text=${encodedText}&apikey=${apiKey}`;
+  const url = `https://api.callmebot.com/whatsapp.php?phone=${encodeURIComponent(phone)}&text=${encodedText}&apikey=${encodeURIComponent(apiKey)}`;
 
   return new Promise((resolve) => {
-    https.get(url, (res) => {
+    const req = https.get(url, { timeout: 8000 }, (res) => {
       let data = '';
       res.on('data', chunk => { data += chunk; });
       res.on('end', () => resolve({ success: true, data }));
-    }).on('error', (err) => {
+    });
+    req.on('timeout', () => {
+      req.destroy();
+      resolve({ success: false, error: 'Timeout CallMeBot' });
+    });
+    req.on('error', (err) => {
       resolve({ success: false, error: err.message });
     });
   });
@@ -49,8 +55,8 @@ let scraperState = {
 let scraperTimer = null;
 
 function loadOciConfig() {
-  const homeDir = process.env.USERPROFILE || process.env.HOME || 'C:\\Users\\vini';
-  const configPath = path.join(homeDir, '.oci', 'config');
+  const homeDir = process.env.USERPROFILE || process.env.HOME || os.homedir();
+  const configPath = process.env.OCI_CONFIG_FILE || path.join(homeDir, '.oci', 'config');
   
   if (!fs.existsSync(configPath)) {
     throw new Error(`Arquivo de configuração OCI não encontrado em: ${configPath}`);
@@ -206,7 +212,7 @@ async function executeScrapeCycle() {
     const availabilityDomain = 'Cpoi:SA-SAOPAULO-1-AD-1';
     const subnetId = 'ocid1.subnet.oc1.sa-saopaulo-1.aaaaaaaajvtrkg23idowlhkghq23hwpypjbq3t5iovzlxkc2ogqmmyo2onka';
     const imageId = 'ocid1.image.oc1.sa-saopaulo-1.aaaaaaaaahbsrcowbgfo44ku57zbaxgwpl2zyf4tiqvk6lrqlqoy6db6immq';
-    const homeDir = process.env.USERPROFILE || process.env.HOME || 'C:\\Users\\vini';
+    const homeDir = process.env.USERPROFILE || process.env.HOME || os.homedir();
     const pubKeyPath = path.join(homeDir, '.ssh', 'cloudops_nova_vm.key.pub');
     const privKeyPath = path.join(homeDir, '.ssh', 'cloudops_nova_vm.key');
     let sshPublicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFjQci0HX4i05Ta28795RpDipIuWicVH3wVSr0Yu5P5F ubuntu@cloudops-arm-vm';
@@ -314,10 +320,15 @@ echo "[CloudOps Hub] Proteção ativa com sucesso."
       addLog(`🛑 Rate Limit da Oracle (429). Pausando 60s por segurança antes de retomar...`, 'warn');
       if (scraperTimer) {
         clearInterval(scraperTimer);
+        clearTimeout(scraperTimer);
+        const safeMs = Math.max(5, Number(scraperState.intervalSeconds) || 15) * 1000;
         scraperTimer = setTimeout(() => {
-          scraperTimer = setInterval(executeScrapeCycle, scraperState.intervalSeconds * 1000);
+          if (!scraperState.isRunning) return;
+          scraperTimer = setInterval(executeScrapeCycle, safeMs);
+          if (scraperTimer.unref) scraperTimer.unref();
           executeScrapeCycle();
         }, 60000);
+        if (scraperTimer.unref) scraperTimer.unref();
       }
       return;
     }
@@ -336,12 +347,26 @@ echo "[CloudOps Hub] Proteção ativa com sucesso."
   scraperState.profileIndex = (scraperState.profileIndex + 1) % scraperState.profiles.length;
 }
 
-function startScraper(intervalSeconds = 15) {
+function startScraper(intervalInput = 15) {
   if (scraperState.isRunning) return { success: false, message: 'Scraper já está em execução.' };
+
+  const rawInterval = (typeof intervalInput === 'object' && intervalInput !== null)
+    ? intervalInput.intervalSeconds
+    : intervalInput;
+  const parsed = Number(rawInterval);
+  const safeInterval = Number.isFinite(parsed) && parsed >= 5
+    ? Math.min(Math.floor(parsed), 3600)
+    : 15;
+
+  if (scraperTimer) {
+    clearInterval(scraperTimer);
+    clearTimeout(scraperTimer);
+    scraperTimer = null;
+  }
 
   scraperState.isRunning = true;
   scraperState.status = 'Running';
-  scraperState.intervalSeconds = intervalSeconds || 15;
+  scraperState.intervalSeconds = safeInterval;
   scraperState.profileIndex = 0;
 
   addLog(`🚀 Scraper de VM Oracle iniciado no Hub Local (intervalo: ${scraperState.intervalSeconds}s)`, 'info');
@@ -350,9 +375,14 @@ function startScraper(intervalSeconds = 15) {
 
   scraperTimer = setInterval(() => {
     executeScrapeCycle();
-  }, scraperState.intervalSeconds * 1000);
+  }, safeInterval * 1000);
+  if (scraperTimer.unref) scraperTimer.unref();
 
-  return { success: true, message: 'Scraper iniciado com sucesso no Hub Local.' };
+  return {
+    success: true,
+    intervalSeconds: safeInterval,
+    message: 'Scraper iniciado com sucesso no Hub Local.'
+  };
 }
 
 async function attachPublicIpPostCreation(instanceId, config) {
@@ -467,6 +497,7 @@ function startAutoResizeEngine(instanceId, currentProfile) {
       addLog(`❌ [Auto-Upgrade]: Erro ao tentar resize: ${e.message}`, 'error');
     }
   }, 60000); // Tenta a cada 60s para não sobrecarregar
+  if (autoResizeTimer.unref) autoResizeTimer.unref();
 }
 
 function stopScraper() {
@@ -477,6 +508,7 @@ function stopScraper() {
 
   if (scraperTimer) {
     clearInterval(scraperTimer);
+    clearTimeout(scraperTimer);
     scraperTimer = null;
   }
 

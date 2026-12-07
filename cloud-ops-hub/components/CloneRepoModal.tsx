@@ -6,15 +6,19 @@ import {
   Sparkles, AlertCircle, CheckCircle2, ArrowRight, FolderPlus, Play
 } from 'lucide-react'
 import { getApiUrl } from '../lib/api'
+import { nodeHasCapability } from '../lib/nodeCapabilities'
+import { Server as ServerType } from '../types'
 
 interface CloneRepoModalProps {
   isOpen: boolean
   onClose: () => void
   doAction: (msg: string) => void
   onProjectAdded?: (project: any) => void
+  server?: ServerType | null
 }
 
-export function CloneRepoModal({ isOpen, onClose, doAction, onProjectAdded }: CloneRepoModalProps) {
+export function CloneRepoModal({ isOpen, onClose, doAction, onProjectAdded, server }: CloneRepoModalProps) {
+  const canDeploy = nodeHasCapability(server, 'deploy')
   const [repoUrl, setRepoUrl] = useState('')
   const [projectName, setProjectName] = useState('')
   const [branch, setBranch] = useState('main')
@@ -35,6 +39,10 @@ export function CloneRepoModal({ isOpen, onClose, doAction, onProjectAdded }: Cl
 
   const handleCloneAndLaunch = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!canDeploy) {
+      doAction('Clone & Launch não suportado neste nó.')
+      return
+    }
     if (!repoUrl) {
       alert('Por favor, informe a URL do repositório Git.')
       return
@@ -53,16 +61,17 @@ export function CloneRepoModal({ isOpen, onClose, doAction, onProjectAdded }: Cl
           projectName,
           branch,
           runMode,
-          port
+          port,
+          serverId: server?.id
         })
       })
 
-      const data = await res.json()
+      const data = await res.json().catch(() => ({}))
       if (data.logs) {
         setLogs(data.logs)
       }
 
-      if (data.success) {
+      if (res.ok && data.success) {
         setResult(data)
         doAction(`✅ Projeto ${data.folder} lançado com sucesso na VM!`)
         if (onProjectAdded) {
@@ -75,8 +84,9 @@ export function CloneRepoModal({ isOpen, onClose, doAction, onProjectAdded }: Cl
           })
         }
       } else {
-        setLogs(prev => [...prev, `❌ Erro: ${data.error}`])
-        doAction(`Falha: ${data.error}`)
+        const msg = data.error || `HTTP ${res.status}`
+        setLogs(prev => [...prev, `❌ Erro: ${msg}`])
+        doAction(`Falha: ${msg}`)
       }
     } catch (err: any) {
       setLogs(prev => [...prev, `❌ Erro de conexão: ${err.message}`])
@@ -239,8 +249,8 @@ export function CloneRepoModal({ isOpen, onClose, doAction, onProjectAdded }: Cl
             <button 
               type="submit" 
               className="primary-button" 
-              disabled={isLoading}
-              style={{ fontWeight: 600, padding: '8px 18px' }}
+              disabled={isLoading || !canDeploy}
+              style={{ fontWeight: 600, padding: '8px 18px', opacity: canDeploy ? 1 : 0.5 }}
             >
               {isLoading ? (
                 <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>

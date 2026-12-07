@@ -2,12 +2,13 @@
  * securityRoutes.js — Threat Shield, Análise de Ataques no Nginx e Ações de Firewall por VM
  */
 
+const net = require('net');
 const deployService = require('../deployService');
 const dockerService = require('../dockerService');
 const auditService = require('../auditService');
-const { extractClientIp } = require('../security');
+const nodeRegistry = require('../nodeRegistry');
+const { extractClientIp, isBlockedIp } = require('../security');
 
-// Mapeamento rápido de organizações e países conhecidos para enriquecer o painel
 const KNOWN_SCANNERS = {
   '78.153.140.149': { country: 'Reino Unido 🇬🇧', org: 'HostGlobal Plus (Botnet Scraper)' },
   '193.32.162.156': { country: 'Holanda 🇳🇱', org: 'Unmanaged LTD (Git Harvester)' },
@@ -27,15 +28,27 @@ function enrichIpInfo(ip) {
   return { country: 'Internacional 🌐', org: 'Scanner Automatizado' };
 }
 
-// Lista em memória de IPs banidos por VM
 const BANNED_IPS = new Set();
+
+function isAdminUser(user) {
+  return Boolean(user && (user.role === 'admin' || user.role === 'master'));
+}
 
 async function securityRoutes(fastify, options) {
   // 1. Listar ameaças e varreduras bloqueadas no Nginx da VM selecionada
   fastify.get('/api/security/threats', async (request, reply) => {
-    const { ip } = request.query || {};
-    const targetIp = ip || '137.131.185.243';
-    const isMicro = targetIp === '137.131.187.54' || targetIp.includes('micro');
+    const { ip, serverId } = request.query || {};
+    const resolved = nodeRegistry.resolveAdminNode({ serverId, ip }, { allowDefaultOracleProd: true });
+    if (!resolved.ok) {
+      return reply.code(resolved.status).send({ success: false, error: resolved.error, threats: [] });
+    }
+    const capCheck = nodeRegistry.assertNodeCapability(resolved.node, 'security');
+    if (!capCheck.ok) {
+      return reply.code(capCheck.status).send({ success: false, error: capCheck.error, threats: [] });
+    }
+
+    const targetIp = resolved.node.ip;
+    const isMicro = resolved.node.id === 'oracle-micro-02';
     const containerName = isMicro ? 'nginx-proxy' : 'nginx-manager-nginx-1';
 
     try {
@@ -53,7 +66,6 @@ async function securityRoutes(fastify, options) {
         const line = lines[i].trim();
         if (!line) continue;
 
-        // Extrai timestamp ISO do Docker (ex: 2026-10-06T17:18:57...)
         const isoMatch = line.match(/(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2}:\d{2})/);
         let realTime = '';
         let epoch = 0;
@@ -63,12 +75,11 @@ async function securityRoutes(fastify, options) {
           epoch = new Date(`${year}-${month}-${day}T${time}Z`).getTime() || 0;
         }
 
-        // 1. Match log de Erro / Scan do Nginx (ex: connect() failed 111: Connection refused while connecting to upstream, client: IP, ..., request: "GET /...")
         const errorMatch = line.match(/client:\s*([0-9.]+).*?request:\s*"([^"]+)"/i);
         if (errorMatch) {
           const clientIp = errorMatch[1];
           const requestText = errorMatch[2];
-          
+
           if (!realTime) {
             const nginxErrTime = line.match(/(\d{4})\/(\d{2})\/(\d{2})\s+(\d{2}:\d{2}:\d{2})/);
             if (nginxErrTime) {
@@ -95,15 +106,13 @@ async function securityRoutes(fastify, options) {
           continue;
         }
 
-        // 2. Match log HTTP Nginx clássico (com ou sem timestamp docker inicial)
         const accessMatch = line.match(/([0-9.]+)\s+-\s+-\s+\[([^\]]+)\]\s+"([^"]+)"\s+(\d{3})\s+(\d+)/);
         if (accessMatch) {
           const clientIp = accessMatch[1];
-          const rawTime = accessMatch[2]; // ex: 06/Oct/2026:15:42:00 +0000
+          const rawTime = accessMatch[2];
           const requestText = accessMatch[3];
           const statusCode = parseInt(accessMatch[4], 10);
 
-          // Filtra acessos suspeitos (502, 404, 400, 405 ou rotas como .env, .git, mcp, etc)
           const isSuspicious = statusCode === 404 || statusCode === 400 || statusCode === 405 || statusCode === 403 ||
             statusCode === 502 || requestText.includes('.env') || requestText.includes('.git') || requestText.includes('mcp') ||
             requestText.includes('SDK') || requestText.includes('login') || requestText.includes('\\x') ||
@@ -111,7 +120,6 @@ async function securityRoutes(fastify, options) {
 
           if (isSuspicious) {
             if (!realTime) {
-              // Converte 06/Oct/2026:15:42:00 para 06/10 15:42:00
               const dateParts = rawTime.split(':');
               const dayMonth = dateParts[0] || '';
               const timeStr = dateParts.slice(1, 4).join(':').split(' ')[0] || '';
@@ -138,7 +146,6 @@ async function securityRoutes(fastify, options) {
         }
       }
 
-      // Ordena estritamente: do MAIS RECENTE para o MAIS ANTIGO no topo
       threats.sort((a, b) => (b.epoch || 0) - (a.epoch || 0));
 
       return {
@@ -150,42 +157,57 @@ async function securityRoutes(fastify, options) {
         threats: threats.slice(0, 50)
       };
     } catch (err) {
-      return {
+      return reply.code(502).send({
         success: false,
         targetIp,
         error: err.message,
         threats: []
-      };
+      });
     }
   });
 
   // 2. Banir IP via iptables na VM alvo
   fastify.post('/api/security/ban-ip', async (request, reply) => {
-    const { ip, banIp } = request.body || {};
-    const targetIp = ip || '137.131.185.243';
+    const { ip, serverId, banIp } = request.body || {};
     const clientIp = extractClientIp(request);
+    const actorEmail = request.user?.email || 'system';
 
-    if (!banIp || !/^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$/.test(banIp)) {
-      return reply.code(400).send({ success: false, error: 'Formato de endereço IPv4 inválido para banimento.' });
+    const resolved = nodeRegistry.resolveAdminNode({ serverId, ip }, { allowDefaultOracleProd: true });
+    if (!resolved.ok) {
+      return reply.code(resolved.status).send({ success: false, error: resolved.error });
+    }
+    const capCheck = nodeRegistry.assertNodeCapability(resolved.node, 'security');
+    if (!capCheck.ok) {
+      return reply.code(capCheck.status).send({ success: false, error: capCheck.error });
     }
 
+    const cleanBanIp = typeof banIp === 'string' ? banIp.trim() : '';
+    if (!cleanBanIp || !net.isIPv4(cleanBanIp) || isBlockedIp(cleanBanIp)) {
+      return reply.code(400).send({
+        success: false,
+        error: 'Endereço IPv4 inválido ou protegido (não é permitido banir IPs privados, loopback ou da infraestrutura).'
+      });
+    }
+
+    const targetIp = resolved.node.ip;
+
     try {
-      const banCmd = `sudo iptables -I INPUT -s ${banIp} -j DROP`;
+      const banCmd = `sudo iptables -I INPUT -s ${cleanBanIp} -j DROP`;
       await deployService.runRemoteSsh(banCmd, targetIp);
-      BANNED_IPS.add(`${targetIp}:${banIp}`);
+      BANNED_IPS.add(`${targetIp}:${cleanBanIp}`);
 
       auditService.logEvent({
-        user: 'operator',
+        user: actorEmail,
         action: 'BAN_IP',
-        target: `${targetIp} (${banIp})`,
+        target: `${resolved.node.id} (${cleanBanIp})`,
         ip: clientIp,
         status: 'SUCCESS',
-        details: `IP ${banIp} bloqueado via iptables no firewall da VM`
+        details: `IP ${cleanBanIp} bloqueado via iptables no firewall da VM`
       });
 
       return {
         success: true,
-        message: `🛡️ IP ${banIp} banido com sucesso no firewall da VM (${targetIp})!`
+        message: `🛡️ IP ${cleanBanIp} banido com sucesso no firewall da VM (${targetIp})!`
       };
     } catch (err) {
       return reply.code(500).send({ success: false, error: err.message });
@@ -194,11 +216,18 @@ async function securityRoutes(fastify, options) {
 
   // 3. Limpeza Rápida de Disco (docker system prune)
   fastify.post('/api/docker/prune', async (request, reply) => {
-    const { ip } = request.body || {};
-    const targetIp = ip || '137.131.185.243';
+    const { ip, serverId } = request.body || {};
+    const resolved = nodeRegistry.resolveAdminNode({ serverId, ip }, { allowDefaultOracleProd: true });
+    if (!resolved.ok) {
+      return reply.code(resolved.status).send({ success: false, error: resolved.error });
+    }
+    const capCheck = nodeRegistry.assertNodeCapability(resolved.node, 'docker');
+    if (!capCheck.ok) {
+      return reply.code(capCheck.status).send({ success: false, error: capCheck.error });
+    }
 
     try {
-      const res = await deployService.runRemoteSsh('docker system prune -f', targetIp);
+      const res = await deployService.runRemoteSsh('docker system prune -f', resolved.node.ip);
       const out = res.stdout || '';
       const spaceMatch = out.match(/Total reclaimed space:\s+([^\n]+)/i);
       const reclaimed = spaceMatch ? spaceMatch[1] : 'Cache e imagens limpos';
@@ -214,14 +243,31 @@ async function securityRoutes(fastify, options) {
   });
 
   // 4. Pings de Conectividade e Latência da VM
-  fastify.get('/api/network/pings', async (request) => {
-    const { ip } = request.query || {};
-    const targetIp = ip || '137.131.185.243';
-    const isMicro = targetIp === '137.131.187.54' || targetIp.includes('micro');
+  fastify.get('/api/network/pings', async (request, reply) => {
+    if (!isAdminUser(request.user)) {
+      return {
+        success: true,
+        targetIp: request.userServer.ip,
+        pings: []
+      };
+    }
 
+    const { ip, serverId } = request.query || {};
+    const resolved = nodeRegistry.resolveAdminNode({ serverId, ip }, { allowDefaultOracleProd: true });
+    if (!resolved.ok) {
+      return reply.code(resolved.status).send({ success: false, error: resolved.error });
+    }
+    if (resolved.node.id === 's23fe-homelab') {
+      return reply.code(400).send({
+        success: false,
+        error: 'Pings OCI/ATP não são suportados no nó s23fe-homelab.'
+      });
+    }
+
+    const isMicro = resolved.node.id === 'oracle-micro-02';
     return {
       success: true,
-      targetIp,
+      targetIp: resolved.node.ip,
       pings: [
         { name: 'OCI Gateway (sa-saopaulo-1)', latency: '18ms', status: 'ONLINE', color: 'emerald' },
         { name: isMicro ? 'CloudOps Core SSH' : 'Oracle ATP Database', latency: isMicro ? '12ms' : '22ms', status: 'ATIVO', color: 'emerald' },

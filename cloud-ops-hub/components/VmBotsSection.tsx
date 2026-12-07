@@ -156,33 +156,49 @@ export function VmBotsSection({ server, doAction, onOpenScraperModal }: VmBotsSe
   const [jobBotPaused, setJobBotPaused] = useState(false)
 
   const handleToggleJobBot = async () => {
+    const prevPaused = jobBotPaused
+    const prevStatus = jobBotStats.status
     const nextPaused = !jobBotPaused
     setJobBotPaused(nextPaused)
     const nowTime = new Date().toLocaleTimeString('pt-BR')
 
     if (nextPaused) {
       setJobBotStats(prev => ({ ...prev, status: 'Pausado na Nuvem' }))
-      setBotLogs(prev => [
-        { time: nowTime, tag: 'PAUSE', message: 'Robô de candidaturas pausado pelo usuário via CloudOps Hub', type: 'warn' },
-        ...prev
-      ])
-      doAction('⏸️ Auto Apply Bot: Robô pausado na nuvem.')
     } else {
       setJobBotStats(prev => ({ ...prev, status: 'Ativo (Aplicando 24/7 na Nuvem)' }))
-      setBotLogs(prev => [
-        { time: nowTime, tag: 'RESUME', message: 'Robô de candidaturas retomado em modo contínuo 24/7', type: 'success' },
-        ...prev
-      ])
-      doAction('▶️ Auto Apply Bot: Robô retomado na nuvem com sucesso!')
     }
 
     try {
-      await fetch(getApiUrl('/api/bots/job-bot/toggle'), {
+      const res = await fetch(getApiUrl('/api/bots/job-bot/toggle'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ paused: nextPaused })
       })
-    } catch {}
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || data.success === false) {
+        setJobBotPaused(prevPaused)
+        setJobBotStats(prev => ({ ...prev, status: prevStatus }))
+        doAction(`Erro ao alternar robô: ${data.error || `HTTP ${res.status}`}`)
+        return
+      }
+      if (nextPaused) {
+        setBotLogs(prev => [
+          { time: nowTime, tag: 'PAUSE', message: 'Robô de candidaturas pausado pelo usuário via CloudOps Hub', type: 'warn' },
+          ...prev
+        ])
+        doAction('⏸️ Auto Apply Bot: Robô pausado na nuvem.')
+      } else {
+        setBotLogs(prev => [
+          { time: nowTime, tag: 'RESUME', message: 'Robô de candidaturas retomado em modo contínuo 24/7', type: 'success' },
+          ...prev
+        ])
+        doAction('▶️ Auto Apply Bot: Robô retomado na nuvem com sucesso!')
+      }
+    } catch (err: any) {
+      setJobBotPaused(prevPaused)
+      setJobBotStats(prev => ({ ...prev, status: prevStatus }))
+      doAction(`Erro ao alternar robô: ${err.message}`)
+    }
   }
 
   const handleScanJobsNow = async (mode: 'all' | 'ats' = 'all') => {
@@ -206,16 +222,24 @@ export function VmBotsSection({ server, doAction, onOpenScraperModal }: VmBotsSe
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode, limit: 6 })
       })
-      if (res.ok) {
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.success !== false) {
         await fetchRealJobBotData()
         doAction(`✅ Auto Apply Bot: Varredura ${scanTitle} concluída na nuvem com sucesso!`)
       } else {
-        await fetchRealJobBotData()
-        doAction('✅ Auto Apply Bot: Varredura executada na VM via agendamento cron.')
+        const errMsg = data.error || `HTTP ${res.status}`
+        setBotLogs(prev => [
+          { time: new Date().toLocaleTimeString('pt-BR'), tag: 'ERROR', message: `Falha na varredura ${scanTitle}: ${errMsg}`, type: 'warn' },
+          ...prev
+        ])
+        doAction(`❌ Auto Apply Bot: Falha na varredura (${errMsg})`)
       }
-    } catch {
-      await fetchRealJobBotData()
-      doAction('✅ Auto Apply Bot: Sinal de execução enviado para o nó cloudops-micro-02.')
+    } catch (err: any) {
+      setBotLogs(prev => [
+        { time: new Date().toLocaleTimeString('pt-BR'), tag: 'ERROR', message: `Erro de rede ao acionar varredura: ${err.message}`, type: 'warn' },
+        ...prev
+      ])
+      doAction(`❌ Auto Apply Bot: Erro de conexão (${err.message})`)
     } finally {
       setJobBotScanning(false)
       await fetchRealJobBotData()

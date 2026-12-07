@@ -2,9 +2,14 @@ const nodemailer = require('nodemailer');
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const db = require('./db');
+const { writeJsonAtomic } = require('./storageHelper');
 
-const REQUESTS_FILE = path.join(__dirname, '..', 'database', 'access_requests.json');
+function getRequestsFile() {
+  const baseDir = process.env.CLOUDOPS_DATA_DIR || path.join(__dirname, '..', 'database');
+  return path.join(baseDir, 'access_requests.json');
+}
 
 function escapeHtml(str) {
   return String(str || '')
@@ -15,7 +20,6 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
-// Envia alerta imediato no WhatsApp via CallMeBot (apenas se configurado no .env)
 function sendWhatsAppAlert(name, email, note = '') {
   const phone = process.env.WHATSAPP_PHONE || '';
   const apiKey = process.env.WHATSAPP_APIKEY || '';
@@ -24,21 +28,26 @@ function sendWhatsAppAlert(name, email, note = '') {
   }
   const text = `🚀 *CloudOps Hub - Novo Pedido de Acesso!*\n\n👤 *Nome:* ${name}\n✉️ *E-mail:* ${email}${note ? `\n📝 *Nota:* ${note}` : ''}\n\nResponda enviando as credenciais de teste para o solicitante.`;
   const encodedText = encodeURIComponent(text);
-  const url = `https://api.callmebot.com/whatsapp.php?phone=${phone}&text=${encodedText}&apikey=${apiKey}`;
+  const url = `https://api.callmebot.com/whatsapp.php?phone=${encodeURIComponent(phone)}&text=${encodedText}&apikey=${encodeURIComponent(apiKey)}`;
 
   return new Promise((resolve) => {
-    https.get(url, (res) => {
+    const req = https.get(url, { timeout: 8000 }, (res) => {
+      res.resume();
       resolve({ success: true });
-    }).on('error', (err) => {
+    });
+    req.on('timeout', () => {
+      req.destroy();
+      resolve({ success: false, error: 'Timeout CallMeBot' });
+    });
+    req.on('error', (err) => {
       resolve({ success: false, error: err.message });
     });
   });
 }
 
-// Salva solicitação no arquivo JSON e tenta salvar no MySQL
 async function saveAccessRequest({ name, email, note }) {
   const record = {
-    id: 'req-' + Date.now(),
+    id: 'req-' + Date.now() + '-' + crypto.randomBytes(3).toString('hex'),
     name,
     email,
     note: note || '',
@@ -46,52 +55,34 @@ async function saveAccessRequest({ name, email, note }) {
     requestedAt: new Date().toISOString()
   };
 
-  // 1. Salva em JSON local permanente
+  const reqFile = getRequestsFile();
   try {
-    const dir = path.dirname(REQUESTS_FILE);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     let list = [];
-    if (fs.existsSync(REQUESTS_FILE)) {
-      try { list = JSON.parse(fs.readFileSync(REQUESTS_FILE, 'utf8')); } catch {}
+    if (fs.existsSync(reqFile)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(reqFile, 'utf8'));
+        if (Array.isArray(parsed)) list = parsed;
+      } catch {}
     }
     list.unshift(record);
-    fs.writeFileSync(REQUESTS_FILE, JSON.stringify(list, null, 2), 'utf8');
+    writeJsonAtomic(reqFile, list);
   } catch (err) {
     console.error('[EmailService] Erro ao salvar access_requests.json:', err.message);
   }
 
-  // 2. Tenta salvar no MySQL se a tabela existir
   try {
-    await db.query(
-      'INSERT INTO access_requests (id, name, email, note, status) VALUES (?, ?, ?, ?, ?)',
-      [record.id, name, email, note || '', 'pending']
+    await db.executeOracleSql(
+      `MERGE INTO access_requests r USING (SELECT :id as id, :name as name, :email as email, :note as note, :status as status FROM dual) val
+       ON (lower(r.email) = lower(val.email))
+       WHEN MATCHED THEN UPDATE SET r.name = val.name, r.note = val.note, r.status = val.status, r.requested_at = CURRENT_TIMESTAMP
+       WHEN NOT MATCHED THEN INSERT (id, name, email, note, status, requested_at) VALUES (val.id, val.name, val.email, val.note, val.status, CURRENT_TIMESTAMP)`,
+      { id: record.id, name, email, note: note || '', status: 'pending' }
     );
-  } catch (err) {
-    // Se a tabela ainda não existir, cria e insere
-    try {
-      await db.query(`
-        CREATE TABLE IF NOT EXISTS access_requests (
-          id VARCHAR(36) PRIMARY KEY,
-          name VARCHAR(100) NOT NULL,
-          email VARCHAR(150) NOT NULL,
-          note TEXT,
-          status ENUM('pending', 'approved', 'rejected') DEFAULT 'pending',
-          requested_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-      `);
-      await db.query(
-        'INSERT INTO access_requests (id, name, email, note, status) VALUES (?, ?, ?, ?, ?)',
-        [record.id, name, email, note || '', 'pending']
-      );
-    } catch (createErr) {
-      console.warn('[EmailService] Aviso ao persistir no MySQL (salvo em JSON):', createErr.message);
-    }
-  }
+  } catch {}
 
   return record;
 }
 
-// Dispara e-mail para o administrador (sem duplicar gravação em JSON/WhatsApp já feita pelo userManagementService)
 async function sendAccessRequestEmail({ name, email, note }) {
   const safeName = escapeHtml(name);
   const safeEmail = escapeHtml(email);
@@ -148,8 +139,11 @@ async function sendAccessRequestEmail({ name, email, note }) {
   }
 }
 
-// Dispara e-mail com as credenciais aprovadas diretamente para o usuário
 async function sendWelcomeCredentialsEmail({ name, email, tempPassword }) {
+  const safeName = escapeHtml(name);
+  const safeEmail = escapeHtml(email);
+  const safeTempPassword = escapeHtml(tempPassword);
+
   try {
     let transporter;
     if (process.env.SMTP_HOST && process.env.SMTP_USER) {
@@ -178,12 +172,12 @@ async function sendWelcomeCredentialsEmail({ name, email, tempPassword }) {
       html: `
         <div style="font-family: Arial, sans-serif; background: #0c1518; color: #e2edeb; padding: 28px; border-radius: 12px; max-width: 580px; margin: 0 auto; border: 1px solid rgba(32, 214, 199, 0.3);">
           <h2 style="color: #20d6c7; margin-top: 0;">🎉 Acesso Liberado ao CloudOps Hub!</h2>
-          <p>Olá <strong>${name}</strong>, sua solicitação de acesso foi avaliada e aprovada pelo administrador.</p>
+          <p>Olá <strong>${safeName}</strong>, sua solicitação de acesso foi avaliada e aprovada pelo administrador.</p>
           
           <div style="background: #142226; padding: 20px; border-radius: 8px; border-left: 4px solid #20d6c7; margin: 20px 0;">
             <p style="margin: 6px 0;"><strong>Link de Acesso:</strong> <a href="https://cloudops-hub-dun.vercel.app/" style="color: #38bdf8; font-weight: bold;">https://cloudops-hub-dun.vercel.app/</a></p>
-            <p style="margin: 6px 0;"><strong>E-mail de Login:</strong> <code style="color: #20d6c7; font-size: 13px;">${email}</code></p>
-            <p style="margin: 6px 0;"><strong>Senha Temporária:</strong> <code style="background: #090f11; padding: 3px 8px; border-radius: 4px; color: #10b981; font-weight: bold; font-size: 14px;">${tempPassword}</code></p>
+            <p style="margin: 6px 0;"><strong>E-mail de Login:</strong> <code style="color: #20d6c7; font-size: 13px;">${safeEmail}</code></p>
+            <p style="margin: 6px 0;"><strong>Senha Temporária:</strong> <code style="background: #090f11; padding: 3px 8px; border-radius: 4px; color: #10b981; font-weight: bold; font-size: 14px;">${safeTempPassword}</code></p>
           </div>
 
           <p style="font-size: 13px; color: #829d9c; line-height: 1.5;">
@@ -213,4 +207,3 @@ module.exports = {
   sendWhatsAppAlert,
   saveAccessRequest
 };
-

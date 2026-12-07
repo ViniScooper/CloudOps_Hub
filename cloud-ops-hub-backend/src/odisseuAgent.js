@@ -2,6 +2,24 @@ const fs = require('fs');
 const path = require('path');
 const deployService = require('./deployService');
 const ragKnowledgeBase = require('./ragKnowledgeBase');
+const {
+  assertSafeServiceName,
+  assertSafeDomain,
+  assertSafePort,
+  sanitizeBashCommand,
+  shellQuote
+} = require('./security');
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 20000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  if (timer.unref) timer.unref();
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // Ferramentas essenciais otimizadas para baixo consumo de tokens
 const ODISSEU_TOOLS = [
@@ -141,7 +159,9 @@ async function runTool(name, args, serverInfo = null) {
       case 'get_service_logs': {
         const { serviceName } = args;
         if (!serviceName) return 'Nome do serviço não informado.';
-        const dockerRes = await deployService.runRemoteSsh(`docker logs --tail 30 ${serviceName} 2>&1 || (source ~/.nvm/nvm.sh 2>/dev/null; pm2 logs ${serviceName} --lines 30 --nostream 2>&1) || echo "Serviço não encontrado"`);
+        const safeName = assertSafeServiceName(serviceName);
+        const qName = shellQuote(safeName);
+        const dockerRes = await deployService.runRemoteSsh(`docker logs --tail 30 ${qName} 2>&1 || (source ~/.nvm/nvm.sh 2>/dev/null; pm2 logs ${qName} --lines 30 --nostream 2>&1) || echo "Serviço não encontrado"`);
         return dockerRes.stdout || dockerRes.stderr || 'Nenhum log retornado.';
       }
 
@@ -164,9 +184,9 @@ async function runTool(name, args, serverInfo = null) {
 
       case 'execute_safe_command': {
         const cmd = args.command;
-        const blocked = ['rm -rf /', 'mkfs', 'dd if=', 'shutdown', 'reboot', 'init 0', ':(){ :|:& };:'];
-        if (blocked.some(b => cmd.includes(b))) {
-          return 'Comando bloqueado por motivos de segurança.';
+        const secCheck = sanitizeBashCommand(cmd, { mode: 'user' });
+        if (!secCheck.safe) {
+          return secCheck.error || 'Comando bloqueado por motivos de segurança.';
         }
         const res = await deployService.runRemoteSsh(cmd);
         return res.stdout || res.stderr || 'Comando executado (sem saída).';
@@ -181,14 +201,15 @@ async function runTool(name, args, serverInfo = null) {
       }
 
       case 'configure_nginx_subdomain': {
-        const { domain, internalPort } = args;
+        const cleanDomain = assertSafeDomain(args.domain);
+        const safePort = assertSafePort(args.internalPort);
         const configContent = `
 server {
     listen 80;
-    server_name ${domain};
+    server_name ${cleanDomain};
 
     location / {
-        proxy_pass http://127.0.0.1:${internalPort};
+        proxy_pass http://127.0.0.1:${safePort};
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection 'upgrade';
@@ -199,11 +220,12 @@ server {
     }
 }
 `.trim();
-        const confPath = `/etc/nginx/sites-available/${domain}.conf`;
-        const linkPath = `/etc/nginx/sites-enabled/${domain}.conf`;
-        const writeCmd = `echo '${configContent}' | sudo tee ${confPath} && sudo ln -sf ${confPath} ${linkPath} && sudo nginx -t && sudo systemctl reload nginx`;
+        const confPath = `/etc/nginx/sites-available/${cleanDomain}.conf`;
+        const linkPath = `/etc/nginx/sites-enabled/${cleanDomain}.conf`;
+        const b64 = Buffer.from(configContent, 'utf8').toString('base64');
+        const writeCmd = `printf '%s' ${shellQuote(b64)} | base64 -d | sudo tee ${shellQuote(confPath)} >/dev/null && sudo ln -sf ${shellQuote(confPath)} ${shellQuote(linkPath)} && sudo nginx -t && sudo systemctl reload nginx`;
         const res = await deployService.runRemoteSsh(writeCmd);
-        return `Nginx configurado para ${domain} -> :${internalPort}. Saída: ${res.stdout || res.stderr}`;
+        return `Nginx configurado para ${cleanDomain} -> :${safePort}. Saída: ${res.stdout || res.stderr}`;
       }
 
       case 'manage_cloudflare_tunnel': {
@@ -308,9 +330,12 @@ async function askOdisseu({ message, chatHistory = [], provider = 'groq', apiKey
   }
 
   // Prepara histórico mantendo apenas as últimas 4 mensagens para economizar tokens TPM
+  const safeHistory = Array.isArray(chatHistory)
+    ? chatHistory.slice(-4).filter((m) => m && typeof m.role === 'string' && typeof m.content === 'string')
+    : [];
   const messages = [
     { role: 'system', content: buildSystemPrompt(message, serverInfo) },
-    ...chatHistory.slice(-4).map(m => ({ role: m.role, content: m.content })),
+    ...safeHistory.map(m => ({ role: m.role, content: m.content })),
     { role: 'user', content: message }
   ];
 
@@ -342,7 +367,7 @@ async function askOdisseu({ message, chatHistory = [], provider = 'groq', apiKey
 
     let response;
     try {
-      response = await fetch(config.endpoint, {
+      response = await fetchWithTimeout(config.endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -353,7 +378,9 @@ async function askOdisseu({ message, chatHistory = [], provider = 'groq', apiKey
     } catch (netErr) {
       return {
         success: false,
-        error: `Falha de conexão com ${config.name}: ${netErr.message}`
+        error: netErr.name === 'AbortError'
+          ? `Timeout na comunicação com ${config.name}`
+          : `Falha de conexão com ${config.name}: ${netErr.message}`
       };
     }
 
@@ -381,7 +408,7 @@ async function askOdisseu({ message, chatHistory = [], provider = 'groq', apiKey
           console.log('[OdisseuAgent] Alternando para Qwen 3.8 27B...');
           currentModel = 'qwen/qwen3.8-27b';
           payload.model = currentModel;
-          response = await fetch(config.endpoint, {
+          response = await fetchWithTimeout(config.endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...config.authHeader(config.apiKey) },
             body: JSON.stringify(payload)
@@ -390,7 +417,7 @@ async function askOdisseu({ message, chatHistory = [], provider = 'groq', apiKey
           console.log('[OdisseuAgent] Alternando para GPT-OSS 120B...');
           currentModel = 'openai/gpt-oss-120b';
           payload.model = currentModel;
-          response = await fetch(config.endpoint, {
+          response = await fetchWithTimeout(config.endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...config.authHeader(config.apiKey) },
             body: JSON.stringify(payload)
@@ -402,7 +429,7 @@ async function askOdisseu({ message, chatHistory = [], provider = 'groq', apiKey
       if (!response.ok && errText.includes('tool calling')) {
         delete payload.tools;
         delete payload.tool_choice;
-        response = await fetch(config.endpoint, {
+        response = await fetchWithTimeout(config.endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...config.authHeader(config.apiKey) },
           body: JSON.stringify(payload)
@@ -495,7 +522,7 @@ async function askOdisseu({ message, chatHistory = [], provider = 'groq', apiKey
   // Se encerrou o loop mas ferramentas foram executadas, faz uma chamada de síntese final direta
   if (toolsExecuted.length > 0) {
     try {
-      const fallbackRes = await fetch(config.endpoint, {
+      const fallbackRes = await fetchWithTimeout(config.endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -543,7 +570,7 @@ async function testApiKey({ provider, apiKey, model }) {
   }
 
   try {
-    const res = await fetch(config.endpoint, {
+    const res = await fetchWithTimeout(config.endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

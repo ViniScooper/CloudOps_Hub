@@ -14,6 +14,7 @@ async function deployRoutes(fastify, options) {
   fastify.post('/api/github/pull-request-merge', async (request, reply) => {
     const { sourceBranch = 'develop', targetBranch = 'main', title, token } = request.body || {};
     const clientIp = extractClientIp(request);
+    const actorEmail = request.user?.email || 'system';
 
     try {
       const result = await githubService.processPullRequestAndMerge({
@@ -24,7 +25,7 @@ async function deployRoutes(fastify, options) {
       });
 
       auditService.logEvent({
-        user: 'developer',
+        user: actorEmail,
         action: 'GITHUB_PR_MERGE',
         target: `${sourceBranch} -> ${targetBranch}`,
         ip: clientIp,
@@ -32,12 +33,14 @@ async function deployRoutes(fastify, options) {
         details: title || 'Merge realizado via GitHub API'
       });
 
-      oracleScraper.sendWhatsAppNotification(`🔀 *CloudOps Hub:* Integração concluída!\n\nBranch *${sourceBranch}* mesclada na *${targetBranch}* com sucesso no GitHub.`);
+      oracleScraper.sendWhatsAppNotification(
+        `🔀 *CloudOps Hub:* Integração concluída!\n\nBranch *${sourceBranch}* mesclada na *${targetBranch}* com sucesso no GitHub.`
+      ).catch(() => {});
 
       return result;
     } catch (err) {
       auditService.logEvent({
-        user: 'developer',
+        user: actorEmail,
         action: 'GITHUB_PR_MERGE',
         target: `${sourceBranch} -> ${targetBranch}`,
         ip: clientIp,
@@ -45,7 +48,7 @@ async function deployRoutes(fastify, options) {
         details: err.message
       });
 
-      return reply.status(500).send({
+      return reply.status(err.statusCode || 500).send({
         success: false,
         error: err.message,
         logs: [`[${new Date().toLocaleTimeString('pt-BR')}] ❌ Erro: ${err.message}`]
@@ -64,23 +67,24 @@ async function deployRoutes(fastify, options) {
   }, async (request, reply) => {
     const { project = 'app_service', branch = 'main' } = request.body || {};
     const clientIp = extractClientIp(request);
+    const actorEmail = request.user?.email || 'system';
 
     try {
-      const result = await deployService.executeDeploy({ project, branch });
+      const result = await deployService.executeDeploy({ project, branch, actor: actorEmail });
 
       auditService.logEvent({
-        user: 'deployer',
+        user: actorEmail,
         action: 'DEPLOY_1CLICK',
         target: `${project}:${branch}`,
         ip: clientIp,
         status: 'SUCCESS',
-        details: `Deploy concluído com sucesso`
+        details: 'Deploy concluído com sucesso'
       });
 
       return result;
     } catch (err) {
       auditService.logEvent({
-        user: 'deployer',
+        user: actorEmail,
         action: 'DEPLOY_1CLICK',
         target: `${project}:${branch}`,
         ip: clientIp,
@@ -88,7 +92,7 @@ async function deployRoutes(fastify, options) {
         details: err.message
       });
 
-      return reply.status(500).send({
+      return reply.status(err.statusCode || 500).send({
         success: false,
         project,
         branch,
@@ -111,23 +115,24 @@ async function deployRoutes(fastify, options) {
   }, async (request, reply) => {
     const { project = 'app_service' } = request.body || {};
     const clientIp = extractClientIp(request);
+    const actorEmail = request.user?.email || 'system';
 
     try {
-      const result = await deployService.executeRollback({ project });
+      const result = await deployService.executeRollback({ project, actor: actorEmail });
 
       auditService.logEvent({
-        user: 'operator',
+        user: actorEmail,
         action: 'ROLLBACK_1CLICK',
         target: project,
         ip: clientIp,
         status: 'SUCCESS',
-        details: `Rollback concluído`
+        details: 'Rollback concluído'
       });
 
       return result;
     } catch (err) {
       auditService.logEvent({
-        user: 'operator',
+        user: actorEmail,
         action: 'ROLLBACK_1CLICK',
         target: project,
         ip: clientIp,
@@ -135,7 +140,7 @@ async function deployRoutes(fastify, options) {
         details: err.message
       });
 
-      return reply.status(500).send({
+      return reply.status(err.statusCode || 500).send({
         success: false,
         project,
         error: err.message,
@@ -157,6 +162,7 @@ async function deployRoutes(fastify, options) {
   }, async (request, reply) => {
     const { project = 'controle-financeiro', deploymentId } = request.body || {};
     const clientIp = extractClientIp(request);
+    const actorEmail = request.user?.email || 'system';
     const token = request.headers['x-vercel-token'] || '';
 
     try {
@@ -166,8 +172,8 @@ async function deployRoutes(fastify, options) {
         projectName: project
       });
 
-      const projectNameFormatted = project === 'controle-financeiro' 
-        ? 'FinControl (Frontend Vercel)' 
+      const projectNameFormatted = project === 'controle-financeiro'
+        ? 'FinControl (Frontend Vercel)'
         : (project === 'cloudops-hub' ? 'CloudOps Hub (Frontend Vercel)' : `${project} (Vercel)`);
 
       const depRecord = {
@@ -178,14 +184,14 @@ async function deployRoutes(fastify, options) {
         branch: result.deployment?.gitSource?.ref || 'main',
         commitHash: result.deployment?.gitSource?.sha ? result.deployment.gitSource.sha.substring(0, 7) : 'edge',
         commitMessage: result.deployment?.meta?.githubCommitMessage || 'Deploy Frontend acionado via CloudOps Hub',
-        author: result.deployment?.creator?.username || 'DevOps',
+        author: result.deployment?.creator?.username || actorEmail,
         duration: 'Vercel Edge',
         status: 'Sucesso'
       };
       const updatedHistory = deployService.appendDeployHistory(depRecord);
 
       auditService.logEvent({
-        user: 'deployer',
+        user: actorEmail,
         action: 'DEPLOY_VERCEL',
         target: project,
         ip: clientIp,
@@ -195,7 +201,7 @@ async function deployRoutes(fastify, options) {
 
       oracleScraper.sendWhatsAppNotification(
         `⚡ *CloudOps Hub:* Deploy do Frontend (*${project}*) disparado com sucesso na Vercel Edge!\n\nDomínio: ${result.deployment?.url ? 'https://' + result.deployment.url : 'Global CDN'}`
-      );
+      ).catch(() => {});
 
       return {
         success: true,
@@ -211,7 +217,7 @@ async function deployRoutes(fastify, options) {
       };
     } catch (err) {
       auditService.logEvent({
-        user: 'deployer',
+        user: actorEmail,
         action: 'DEPLOY_VERCEL',
         target: project,
         ip: clientIp,
@@ -242,12 +248,13 @@ async function deployRoutes(fastify, options) {
   fastify.post('/api/git/setup-vm', async (request, reply) => {
     const { name, email, githubUser, githubToken } = request.body || {};
     const clientIp = extractClientIp(request);
+    const actorEmail = request.user?.email || 'system';
 
     try {
       const result = await deployService.setupGitOnVm({ name, email, githubUser, githubToken });
 
       auditService.logEvent({
-        user: email || 'admin',
+        user: actorEmail,
         action: 'GIT_SETUP_VM',
         target: 'instance-bytedata',
         ip: clientIp,
@@ -256,7 +263,7 @@ async function deployRoutes(fastify, options) {
 
       return result;
     } catch (err) {
-      return reply.status(500).send({
+      return reply.status(err.statusCode || 500).send({
         success: false,
         error: err.message,
         logs: [
@@ -274,12 +281,20 @@ async function deployRoutes(fastify, options) {
   fastify.post('/api/projects/clone-and-launch', async (request, reply) => {
     const { repoUrl, projectName, branch = 'main', runMode = 'docker', port = '' } = request.body || {};
     const clientIp = extractClientIp(request);
+    const actorEmail = request.user?.email || 'system';
 
     try {
-      const result = await deployService.cloneAndLaunchProject({ repoUrl, projectName, branch, runMode, port });
+      const result = await deployService.cloneAndLaunchProject({
+        repoUrl,
+        projectName,
+        branch,
+        runMode,
+        port,
+        actor: actorEmail
+      });
 
       auditService.logEvent({
-        user: 'developer',
+        user: actorEmail,
         action: 'CLONE_AND_LAUNCH',
         target: projectName || repoUrl,
         ip: clientIp,
@@ -290,7 +305,7 @@ async function deployRoutes(fastify, options) {
       return result;
     } catch (err) {
       auditService.logEvent({
-        user: 'developer',
+        user: actorEmail,
         action: 'CLONE_AND_LAUNCH',
         target: projectName || repoUrl,
         ip: clientIp,
@@ -298,7 +313,7 @@ async function deployRoutes(fastify, options) {
         details: err.message
       });
 
-      return reply.status(500).send({
+      return reply.status(err.statusCode || 500).send({
         success: false,
         error: err.message,
         logs: [

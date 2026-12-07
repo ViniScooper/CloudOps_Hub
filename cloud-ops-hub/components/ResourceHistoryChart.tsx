@@ -57,12 +57,12 @@ export function ResourceHistoryChart({ doAction }: ResourceHistoryChartProps) {
       setLoading(true)
       if (doAction) doAction('Coletando telemetria da VM e persistindo no Oracle ATP...')
       const res = await fetch(getApiUrl('/api/metrics/collect'), { method: 'POST' })
-      const data = await res.json()
-      if (data.success) {
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.success) {
         if (doAction) doAction('✅ Métrica registrada no Oracle ATP!')
         await fetchHistory()
       } else {
-        if (doAction) doAction(`Aviso: ${data.error || 'Falha ao coletar'}`)
+        if (doAction) doAction(`Aviso: ${data.error || `HTTP ${res.status}`}`)
       }
     } catch (err: any) {
       if (doAction) doAction(`Erro na coleta: ${err.message}`)

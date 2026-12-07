@@ -1,9 +1,8 @@
-const common = require('oci-common');
-const os = require('oci-objectstorage');
 const path = require('path');
 const fs = require('fs');
 const { runRemoteSsh } = require('./deployService');
 const { getCoreSecretSync } = require('./secretProvider');
+const { shellQuote } = require('./security');
 
 const BUCKET_NAME = 'boteco-sivirino-fotos';
 const NAMESPACE = 'gr88wz9mdro0';
@@ -15,8 +14,10 @@ function getOciClient() {
   if (ociClient) return ociClient;
   try {
     const homeDir = process.env.USERPROFILE || process.env.HOME || '/home/ubuntu';
-    const configPath = path.join(homeDir, '.oci', 'config');
+    const configPath = process.env.OCI_CONFIG_FILE || path.join(homeDir, '.oci', 'config');
     if (fs.existsSync(configPath)) {
+      const common = require('oci-common');
+      const os = require('oci-objectstorage');
       const provider = new common.ConfigFileAuthenticationDetailsProvider(configPath);
       ociClient = new os.ObjectStorageClient({ authenticationDetailsProvider: provider });
       return ociClient;
@@ -42,7 +43,9 @@ async function listStorageObjects() {
     try {
       const dbPass = getCoreSecretSync('MYSQL_ROOT_PASSWORD', process.env.DB_PASS || '');
       const sql = "SELECT id, nome, categoria, imagem, preco, criado_em FROM restaurante.prato WHERE imagem IS NOT NULL AND imagem != '';";
-      const dbRes = await runRemoteSsh(`docker exec boteco_db sh -c 'MYSQL_PWD="${dbPass}" mysql -u root -e "${sql}"' 2>/dev/null`);
+      const dbRes = dbPass
+        ? await runRemoteSsh(`docker exec -e MYSQL_PWD=${shellQuote(dbPass)} boteco_db mysql -u root -e ${shellQuote(sql)} 2>/dev/null`)
+        : { stdout: '' };
       if (dbRes.stdout) {
         const lines = dbRes.stdout.split('\n').filter(l => l.trim().length > 0).slice(1);
         for (const line of lines) {

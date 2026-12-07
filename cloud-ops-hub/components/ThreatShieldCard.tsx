@@ -6,6 +6,7 @@ import {
   Activity, Trash2, CheckCircle2, AlertTriangle, ArrowRight, Server, Zap
 } from 'lucide-react'
 import { getApiUrl } from '../lib/api'
+import { isMicroNode, nodeHasCapability } from '../lib/nodeCapabilities'
 
 interface ThreatItem {
   id: string
@@ -37,7 +38,9 @@ export function ThreatShieldCard({ server, doAction, onNavigateToLogs }: ThreatS
   const [autoRefresh, setAutoRefresh] = useState(true)
 
   const targetIp = server?.ip || '137.131.185.243'
-  const isMicro = targetIp === '137.131.187.54' || targetIp.includes('micro')
+  const targetServerId = server?.id || ''
+  const canUseSecurity = nodeHasCapability(server, 'security')
+  const isMicro = isMicroNode(server)
 
   const parseThreatsFromLogs = (rawLogs: string): ThreatItem[] => {
     const list: ThreatItem[] = []
@@ -131,15 +134,20 @@ export function ThreatShieldCard({ server, doAction, onNavigateToLogs }: ThreatS
   }
 
   const fetchSecurityData = async (silent = false) => {
+    if (!canUseSecurity) {
+      setLoading(false)
+      return
+    }
     try {
       if (!silent) setLoading(true)
       let threatsFound: ThreatItem[] = []
+      const serverParam = targetServerId ? `&serverId=${encodeURIComponent(targetServerId)}` : ''
 
       // 1. Tenta carregar do endpoint dedicado de segurança
       try {
-        const res = await fetch(getApiUrl(`/api/security/threats?ip=${targetIp}`))
-        const data = await res.json()
-        if (data.threats && Array.isArray(data.threats) && data.threats.length > 0) {
+        const res = await fetch(getApiUrl(`/api/security/threats?ip=${encodeURIComponent(targetIp)}${serverParam}`))
+        const data = await res.json().catch(() => ({}))
+        if (res.ok && data.threats && Array.isArray(data.threats) && data.threats.length > 0) {
           threatsFound = data.threats
         }
       } catch (err) {
@@ -150,9 +158,9 @@ export function ThreatShieldCard({ server, doAction, onNavigateToLogs }: ThreatS
       if (threatsFound.length === 0) {
         try {
           const containerName = isMicro ? 'nginx-proxy' : 'nginx-manager-nginx-1'
-          const logRes = await fetch(getApiUrl(`/api/docker/logs/${encodeURIComponent(containerName)}?tail=200&ip=${encodeURIComponent(targetIp)}`))
-          const logData = await logRes.json()
-          if (logData.success && typeof logData.logs === 'string') {
+          const logRes = await fetch(getApiUrl(`/api/docker/logs/${encodeURIComponent(containerName)}?tail=200&ip=${encodeURIComponent(targetIp)}${serverParam}`))
+          const logData = await logRes.json().catch(() => ({}))
+          if (logRes.ok && logData.success && typeof logData.logs === 'string') {
             const parsed = parseThreatsFromLogs(logData.logs)
             if (parsed.length > 0) {
               threatsFound = parsed
@@ -186,9 +194,9 @@ export function ThreatShieldCard({ server, doAction, onNavigateToLogs }: ThreatS
       setThreats(threatsFound)
 
       // Busca pings de rede
-      const pingRes = await fetch(getApiUrl(`/api/network/pings?ip=${targetIp}`))
-      const pingData = await pingRes.json()
-      if (pingData.pings && Array.isArray(pingData.pings)) {
+      const pingRes = await fetch(getApiUrl(`/api/network/pings?ip=${encodeURIComponent(targetIp)}${serverParam}`))
+      const pingData = await pingRes.json().catch(() => ({}))
+      if (pingRes.ok && pingData.pings && Array.isArray(pingData.pings)) {
         setPings(pingData.pings)
       }
     } catch (e: any) {
@@ -200,12 +208,12 @@ export function ThreatShieldCard({ server, doAction, onNavigateToLogs }: ThreatS
 
   useEffect(() => {
     fetchSecurityData()
-  }, [server?.ip])
+  }, [server?.id, server?.ip, canUseSecurity])
 
   // Auto-refresh a cada 5 segundos para refletir novos ataques em tempo real sem mocks
   useEffect(() => {
     let timer: any = null
-    if (autoRefresh) {
+    if (autoRefresh && canUseSecurity) {
       timer = setInterval(() => {
         fetchSecurityData(true)
       }, 5000)
@@ -213,23 +221,24 @@ export function ThreatShieldCard({ server, doAction, onNavigateToLogs }: ThreatS
     return () => {
       if (timer) clearInterval(timer)
     }
-  }, [autoRefresh, targetIp])
+  }, [autoRefresh, targetIp, targetServerId, canUseSecurity])
 
   const handleBanIp = async (ipToBan: string) => {
+    if (!canUseSecurity) return
     try {
       setBanningIp(ipToBan)
       doAction(`Banindo IP ${ipToBan} no firewall iptables da VM ${server?.name}...`)
       const res = await fetch(getApiUrl('/api/security/ban-ip'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ip: targetIp, banIp: ipToBan })
+        body: JSON.stringify({ ip: targetIp, serverId: targetServerId, banIp: ipToBan })
       })
-      const data = await res.json()
-      if (data.success) {
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.success) {
         setBannedIps(prev => [...prev, ipToBan])
         doAction(data.message)
       } else {
-        doAction(`Erro ao banir: ${data.error}`)
+        doAction(`Erro ao banir: ${data.error || `HTTP ${res.status}`}`)
       }
     } catch (err: any) {
       doAction(`Falha ao comunicar com firewall: ${err.message}`)
@@ -239,19 +248,20 @@ export function ThreatShieldCard({ server, doAction, onNavigateToLogs }: ThreatS
   }
 
   const handlePruneDocker = async () => {
+    if (!canUseSecurity) return
     try {
       setPruning(true)
       doAction(`Executando docker system prune na VM ${server?.name}...`)
       const res = await fetch(getApiUrl('/api/docker/prune'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ip: targetIp })
+        body: JSON.stringify({ ip: targetIp, serverId: targetServerId })
       })
-      const data = await res.json()
-      if (data.success) {
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.success) {
         doAction(`✅ ${data.message}`)
       } else {
-        doAction(`Aviso: ${data.error || 'Falha ao limpar Docker'}`)
+        doAction(`Aviso: ${data.error || `HTTP ${res.status}`}`)
       }
     } catch (err: any) {
       doAction(`Erro na limpeza: ${err.message}`)
@@ -259,6 +269,8 @@ export function ThreatShieldCard({ server, doAction, onNavigateToLogs }: ThreatS
       setPruning(false)
     }
   }
+
+  if (!canUseSecurity) return null
 
   return (
     <section className="panel" style={{
