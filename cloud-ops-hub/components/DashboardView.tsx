@@ -30,7 +30,8 @@ export function DashboardView({
   setActive,
   doAction
 }: DashboardViewProps) {
-  const { setConnectModalOpen, handleDockerAction, isAdminUser } = useWorkspace()
+  const { setConnectModalOpen, handleDockerAction, isAdminUser, fetchLiveSystemMetrics } = useWorkspace()
+  const [checkingS23, setCheckingS23] = React.useState(false)
   if (!server) {
     return (
       <div style={{
@@ -159,23 +160,72 @@ export function DashboardView({
       )}
 
       {/* Card exclusivo de status do Edge Homelab (Galaxy S23 FE) */}
-      {isS23 && (
-        <section className="panel" style={{ marginTop: '20px', borderLeft: '3px solid #20d6c7' }}>
-          <div className="panel-header">
-            <div>
-              <h3>Galaxy S23 FE — Edge Homelab (Ubuntu 26.04 ARM64)</h3>
-              <p>Nó isolado via Túnel SSH Reverso (127.0.0.1:18022) · HTTP Proxy (:18080) · Sem containers ou bancos herdados.</p>
+      {isS23 && (() => {
+        const isOffline = server?.status === 'Offline'
+        return (
+          <section
+            className="panel"
+            style={{
+              marginTop: '20px',
+              borderLeft: `3px solid ${isOffline ? '#ef4444' : '#20d6c7'}`
+            }}
+          >
+            <div className="panel-header" style={{ flexWrap: 'wrap', gap: '12px' }}>
+              <div>
+                <h3>Galaxy S23 FE — Edge Homelab (Ubuntu 26.04 ARM64)</h3>
+                <p>Nó isolado via Túnel SSH Reverso (127.0.0.1:18022) · HTTP Proxy (:18080) · Sem containers ou bancos herdados.</p>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <span
+                  className={`status-text ${isOffline ? '' : 'emerald'}`}
+                  style={isOffline ? { color: '#f87171', fontWeight: 700 } : undefined}
+                >
+                  {isOffline ? '● Offline · Túnel Inativo' : '● Online · Túnel Ativo'}
+                </span>
+                <button
+                  type="button"
+                  disabled={checkingS23}
+                  onClick={async () => {
+                    setCheckingS23(true)
+                    doAction('Verificando conectividade SSH com o Galaxy S23 FE (:18022)...')
+                    try {
+                      await fetchLiveSystemMetrics(server)
+                      doAction('Verificação do Galaxy S23 FE concluída.')
+                    } finally {
+                      setCheckingS23(false)
+                    }
+                  }}
+                  style={{
+                    background: 'rgba(32, 214, 199, 0.12)',
+                    border: '1px solid rgba(32, 214, 199, 0.35)',
+                    color: '#20d6c7',
+                    borderRadius: '6px',
+                    padding: '5px 10px',
+                    fontSize: '11px',
+                    fontWeight: 600,
+                    cursor: checkingS23 ? 'wait' : 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px'
+                  }}
+                >
+                  <RotateCcw size={12} />
+                  {checkingS23 ? 'Verificando...' : 'Verificar Agora'}
+                </button>
+              </div>
             </div>
-            <span className="status-text emerald">Túnel Ativo</span>
-          </div>
-          <div style={{ padding: '0 20px 18px', fontSize: '12px', color: '#9ab0af', display: 'flex', flexWrap: 'wrap', gap: '16px' }}>
-            <span><strong>Arquitetura:</strong> aarch64 (Exynos/ARM64)</span>
-            <span><strong>Usuário SSH:</strong> u0_a719</span>
-            <span><strong>Porta SSH (Oracle Loopback):</strong> 18022</span>
-            <span><strong>Porta Web Local:</strong> 18080</span>
-          </div>
-        </section>
-      )}
+            <div style={{ padding: '0 20px 18px', fontSize: '12px', color: '#9ab0af', display: 'flex', flexWrap: 'wrap', gap: '16px' }}>
+              <span><strong>Arquitetura:</strong> aarch64 (Exynos/ARM64)</span>
+              <span><strong>Usuário SSH:</strong> u0_a720</span>
+              <span><strong>Porta SSH (Oracle Loopback):</strong> 18022</span>
+              <span><strong>Porta Web Local:</strong> 18080</span>
+              {server?.uptime && <span><strong>Uptime:</strong> {server.uptime}</span>}
+              {server?.latencyMs != null && <span><strong>Latência:</strong> {server.latencyMs}ms</span>}
+              {server?.lastCheckedAt && <span><strong>Última checagem:</strong> {server.lastCheckedAt}</span>}
+            </div>
+          </section>
+        )
+      })()}
 
       {/* Robôs & Automações da VM Ativa (Exclusivo da conta Master e VMs Oracle) */}
       {isMaster && !isS23 && (

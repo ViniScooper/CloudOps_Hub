@@ -280,7 +280,15 @@ export function WorkspaceViewRouter() {
                 }
               />
               <Metric label="Disk NVMe" value={server.diskUsed || '0'} unit={`GB / ${server.diskTotal || '45'} GB`} change={`${String(server.disk || '0').replace('%', '')}%`} icon={HardDrive} tone="amber" progress={Number.parseInt(String(server.disk || '0').replace('%', '')) || 0} />
-              <Metric label="Status SSH" value="100" unit="% Ativo" change={server.id === 's23fe-homelab' ? 'Porta 18022' : 'Porta 22'} icon={Network} tone="emerald" progress={100} />
+              <Metric
+                label="Status SSH"
+                value={server.status === 'Offline' ? 'Offline' : '100'}
+                unit={server.status === 'Offline' ? '' : '% Ativo'}
+                change={server.status === 'Offline' ? 'Sem resposta' : (isS23Node(server) ? 'Porta 18022' : 'Porta 22')}
+                icon={Network}
+                tone="emerald"
+                progress={server.status === 'Offline' ? 0 : 100}
+              />
             </div>
           )}
         </>

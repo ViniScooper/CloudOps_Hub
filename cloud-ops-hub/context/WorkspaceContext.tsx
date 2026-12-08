@@ -495,9 +495,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       ? `/api/servers/s23fe-metrics?serverId=${encodeURIComponent(s.id)}`
       : `/api/system/metrics?ip=${encodeURIComponent(s.ip || '')}&serverId=${encodeURIComponent(s.id)}`
 
+    const startedAt = Date.now()
+    const markOffline = () => {
+      const checkedAt = new Date().toLocaleTimeString('pt-BR')
+      setServer((prev: any) => (prev && prev.id === s.id ? { ...prev, status: 'Offline', lastCheckedAt: checkedAt, latencyMs: null } : prev))
+      setServerList((prevList: any[]) =>
+        prevList.map(srv => (srv.id === s.id ? { ...srv, status: 'Offline', lastCheckedAt: checkedAt, latencyMs: null } : srv))
+      )
+    }
+
     try {
       const res = await fetch(getApiUrl(endpoint), { signal: controller.signal })
       if (controller.signal.aborted || activeServerIdRef.current !== s.id) return
+      const latencyMs = Date.now() - startedAt
+      const checkedAt = new Date().toLocaleTimeString('pt-BR')
       if (res.ok) {
         const data = await res.json().catch(() => ({}))
         if (controller.signal.aborted || activeServerIdRef.current !== s.id) return
@@ -517,7 +528,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
               diskUsed: m.diskUsed,
               diskTotal: m.diskTotal,
               uptime: m.uptime || prev.uptime,
-              status: m.status || prev.status
+              status: m.status || 'Healthy',
+              lastCheckedAt: checkedAt,
+              latencyMs
             }
           })
           setServerList((prevList: any[]) =>
@@ -535,16 +548,23 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
                   diskUsed: m.diskUsed,
                   diskTotal: m.diskTotal,
                   uptime: m.uptime || srv.uptime,
-                  status: m.status || srv.status
+                  status: m.status || 'Healthy',
+                  lastCheckedAt: checkedAt,
+                  latencyMs
                 }
               }
               return srv
             })
           )
+        } else {
+          markOffline()
         }
+      } else {
+        markOffline()
       }
     } catch (e: any) {
       if (e?.name === 'AbortError') return
+      markOffline()
     }
   }
 
