@@ -153,7 +153,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
             letterSpacing: '-0.02em',
             color: '#f0fdfa'
           }}>
-            CloudOps Hub <span style={{ fontSize: '11px', color: '#20d6c7', fontWeight: 600, padding: '2px 8px', borderRadius: '12px', background: 'rgba(32, 214, 199, 0.15)', verticalAlign: 'middle' }}>v2.5</span>
+            CloudOps Hub <span style={{ fontSize: '11px', color: '#20d6c7', fontWeight: 600, padding: '2px 8px', borderRadius: '12px', background: 'rgba(32, 214, 199, 0.15)', verticalAlign: 'middle' }}>v2.5.0</span>
           </h1>
           <p style={{ fontSize: '13px', color: '#829396', margin: 0 }}>
             {mode === 'login' 

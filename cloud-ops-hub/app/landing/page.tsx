@@ -111,7 +111,7 @@ export default function LandingPage() {
             <div>
               <span className="font-bold text-white tracking-wider text-base">CloudOps<span className="text-[#20d6c7]">Hub</span></span>
               <span className="hidden sm:inline-block ml-2 text-[10px] font-mono bg-[#142629] text-[#20d6c7] px-2 py-0.5 rounded-full border border-[#20d6c7]/30">
-                v2.1.0 • Grade A+
+                v2.5.0 • Grade A+
               </span>
             </div>
           </div>
@@ -458,7 +458,7 @@ export default function LandingPage() {
             </p>
             <div className="text-[11px] font-mono text-[#a3c3c7] bg-[#070e10] p-2.5 rounded-lg border border-[#172b30] flex items-center gap-2">
               <Check size={12} className="text-[#20d6c7]" />
-              <span>Conforme SOC 2 CC6.1 & ISO 27001</span>
+              <span>Boas Práticas CC6.1 & ISO 27001</span>
             </div>
           </div>
 
@@ -609,8 +609,8 @@ export default function LandingPage() {
                 <div className="text-2xl font-black text-red-400">US$ 600,00 <span className="text-xs font-normal text-[#879ea2]">(~R$ 3.600/mês)</span></div>
               </div>
               <div className="text-right">
-                <span className="text-xs text-[#879ea2]">Gasto Anual:</span>
-                <div className="text-lg font-bold text-red-400">~R$ 43.200/ano</div>
+                <span className="text-xs text-[#879ea2]">Ref. Anual (PaaS/DB):</span>
+                <div className="text-lg font-bold text-red-400">Estimativa comercial</div>
               </div>
             </div>
           </div>
@@ -656,8 +656,8 @@ export default function LandingPage() {
                 <div className="text-2xl font-black text-[#20d6c7]">R$ 0,00/mês <span className="text-xs font-bold text-emerald-400">(Economia de 100%)</span></div>
               </div>
               <div className="text-right">
-                <span className="text-xs text-[#88b6bb]">Economia Anual:</span>
-                <div className="text-lg font-bold text-emerald-400">+R$ 43.200 economizados</div>
+                <span className="text-xs text-[#88b6bb]">Modelo de Custo:</span>
+                <div className="text-lg font-bold text-emerald-400">OCI Always Free</div>
               </div>
             </div>
           </div>
@@ -685,9 +685,9 @@ export default function LandingPage() {
           </div>
 
           <div className="bg-[#0b1316] border border-[#1a2d32] rounded-xl p-4 text-center">
-            <span className="text-[11px] font-mono text-[#789ca0] uppercase">Vulnerabilidades</span>
-            <div className="text-xl sm:text-2xl font-black text-emerald-400 mt-1">0 CVEs</div>
-            <span className="text-[10px] text-[#5e7e83]">Auditado por Snyk</span>
+            <span className="text-[11px] font-mono text-[#789ca0] uppercase">Segurança</span>
+            <div className="text-xl sm:text-2xl font-black text-emerald-400 mt-1">Grade A+</div>
+            <span className="text-[10px] text-[#5e7e83]">Vault AES-256 & Headers</span>
           </div>
 
           <div className="bg-[#0b1316] border border-[#1a2d32] rounded-xl p-4 text-center col-span-2 md:col-span-1">
@@ -750,10 +750,10 @@ export default function LandingPage() {
             Conformidade & Blindagem Criptográfica
           </span>
           <h2 className="text-3xl sm:text-4xl font-bold text-white mt-4">
-            Auditoria & Governança de Nível Bancário
+            Controles de Segurança & Governança em Camadas
           </h2>
           <p className="text-[#839ea2] mt-3 text-sm sm:text-base">
-            O CloudOps Hub foi construído seguindo rigorosamente os controles auditáveis exigidos por grandes corporações internacionais.
+            O CloudOps Hub aplica controles técnicos inspirados nos principais frameworks de segurança e engenharia de nuvem.
           </p>
         </div>
 
@@ -763,7 +763,7 @@ export default function LandingPage() {
             <div className="w-10 h-10 rounded-xl bg-[#142e33] text-[#20d6c7] flex items-center justify-center mb-4 border border-[#20d6c7]/40">
               <FileCheck size={20} />
             </div>
-            <span className="text-[11px] font-mono text-[#20d6c7] uppercase font-bold tracking-wider">SOC 2 Type II</span>
+            <span className="text-[11px] font-mono text-[#20d6c7] uppercase font-bold tracking-wider">Referência CC6.1</span>
             <h4 className="text-base font-bold text-white mt-1 mb-2">Trust Services Criteria (CC6.1)</h4>
             <p className="text-xs text-[#819e9f] leading-relaxed">
               Cofre de chaves AES-256-GCM isolado com rotação periódica e segregação estrita de privilégios. Zero senhas hardcoded em disco ou git.
@@ -884,7 +884,7 @@ export default function LandingPage() {
                 <p className="text-red-400 font-bold">nginx: [emerg] unexpected &#34;&#125;&#34; in /etc/nginx/sites-available/default:42 (Falta ponto e vírgula!)</p>
                 <p className="text-white mt-2">root@vm-manual:~# cat .env</p>
                 <p className="text-amber-300 bg-red-950/40 p-2 rounded border border-red-500/30">
-                  🚨 ALERTA CRÍTICO: Senha em texto plano gravada no disco e no .bash_history! (Risco de invasão SOC 2)
+                  🚨 ALERTA CRÍTICO: Senha em texto plano gravada no disco e no .bash_history! (Risco crítico de vazamento)
                 </p>
                 <p className="text-white mt-2">root@vm-manual:~# ufw status</p>
                 <p className="text-red-400">
@@ -1137,7 +1137,7 @@ export default function LandingPage() {
               <span className="text-[10px] font-mono bg-[#111e22] text-[#8aaab0] px-2 py-0.5 rounded border border-[#1b2b30]">OCI Vault HSM</span>
               <span className="text-[10px] font-mono bg-[#111e22] text-[#8aaab0] px-2 py-0.5 rounded border border-[#1b2b30]">SecurityHeaders Grade A+</span>
               <span className="text-[10px] font-mono bg-[#111e22] text-[#8aaab0] px-2 py-0.5 rounded border border-[#1b2b30]">Qualys SSL Labs A+</span>
-              <span className="text-[10px] font-mono bg-[#111e22] text-[#8aaab0] px-2 py-0.5 rounded border border-[#1b2b30]">SOC 2 & ISO 27001</span>
+              <span className="text-[10px] font-mono bg-[#111e22] text-[#8aaab0] px-2 py-0.5 rounded border border-[#1b2b30]">Controles CC6.1 & ISO 27001</span>
             </div>
           </div>
 
@@ -1168,17 +1168,10 @@ export default function LandingPage() {
             </p>
             <div className="flex flex-wrap gap-1.5">
               <span className="text-[10px] font-mono bg-[#111e22] text-[#20d6c7] px-2 py-0.5 rounded border border-[#20d6c7]/20">FinOps Custo R$ 0</span>
-              <span className="text-[10px] font-mono bg-[#111e22] text-[#8aaab0] px-2 py-0.5 rounded border border-[#1b2b30]">Alertas Discord & Slack</span>
               <span className="text-[10px] font-mono bg-[#111e22] text-[#8aaab0] px-2 py-0.5 rounded border border-[#1b2b30]">Oracle Always Free</span>
-              <span className="text-[10px] font-mono bg-[#111e22] text-[#8aaab0] px-2 py-0.5 rounded border border-[#1b2b30]">Watchdog Anti-Sleep</span>
-              <span className="text-[10px] font-mono bg-[#111e22] text-[#8aaab0] px-2 py-0.5 rounded border border-[#1b2b30]">Vinícius Lourenço</span>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              <span className="text-[10px] font-mono bg-[#111e22] text-[#20d6c7] px-2 py-0.5 rounded border border-[#20d6c7]/20">Oracle Always Free</span>
               <span className="text-[10px] font-mono bg-[#111e22] text-[#8aaab0] px-2 py-0.5 rounded border border-[#1b2b30]">Watchdog Anti-Sleep</span>
               <span className="text-[10px] font-mono bg-[#111e22] text-[#8aaab0] px-2 py-0.5 rounded border border-[#1b2b30]">Telemetria RAM & CPU</span>
               <span className="text-[10px] font-mono bg-[#111e22] text-[#8aaab0] px-2 py-0.5 rounded border border-[#1b2b30]">Vercel Edge Global CDN</span>
-              <span className="text-[10px] font-mono bg-[#111e22] text-[#8aaab0] px-2 py-0.5 rounded border border-[#1b2b30]">Vinícius Lourenço</span>
             </div>
           </div>
 
@@ -1243,7 +1236,7 @@ export default function LandingPage() {
                   className="flex items-center gap-1.5 bg-[#0d231d] hover:bg-[#13332a] border border-emerald-600/40 text-emerald-300 px-3 py-1.5 rounded-lg transition-all font-semibold"
                 >
                   <MessageCircle size={13} className="text-emerald-400" />
-                  <span>WhatsApp (+55 81)</span>
+                  <span>WhatsApp: (81) 99512-6839</span>
                 </a>
 
                 <a 

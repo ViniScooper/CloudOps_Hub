@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Proprietary_%7C_All_Rights_Reserved-e11d48.svg?style=for-the-badge&logo=shield&logoColor=white" alt="License: Proprietary / All Rights Reserved" /></a>
-  <img src="https://img.shields.io/badge/Release-v2.0.0-10b981?style=for-the-badge&logo=github&logoColor=white" alt="Release: v2.0.0" />
+  <img src="https://img.shields.io/badge/Release-v2.5.0-10b981?style=for-the-badge&logo=github&logoColor=white" alt="Release: v2.5.0" />
   <img src="https://img.shields.io/badge/Next.js-16.3-black?style=for-the-badge&logo=next.js" alt="Next.js" />
   <img src="https://img.shields.io/badge/React-19.0-20232A?style=for-the-badge&logo=react&logoColor=61DAFB" alt="React" />
   <img src="https://img.shields.io/badge/Node.js-20_LTS-339933?style=for-the-badge&logo=node.js&logoColor=white" alt="Node.js" />
@@ -255,15 +255,9 @@ Desenvolvido para oferecer a desenvolvedores solo, startups e equipes ágeis o m
 
 ---
 
-## 🤝 Contributing
+## 📬 Feedback & Sugestões
 
-Contribuições, correções e sugestões de novas funcionalidades são muito bem-vindas!
-
-1. Fork o Projeto (`https://github.com/ViniScooper/CloudOps_Hub/fork`)
-2. Crie uma Branch para sua Feature (`git checkout -b feature/MinhaNovaFeature`)
-3. Faça Commit das suas alterações (`git commit -m 'feat: Adiciona MinhaNovaFeature'`)
-4. Faça Push para a Branch (`git push origin feature/MinhaNovaFeature`)
-5. Abra um Pull Request
+Este repositório é **source-available** para avaliação técnica e portfólio (todos os direitos reservados). Sugestões, relatos de bugs e discussões arquiteturais são bem-vindos via **GitHub Issues** ou contato direto com o autor.
 
 ---
 
