@@ -994,118 +994,82 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* ❓ Perguntas Frequentes (FAQ Técnico de Arquitetos e DBAs) */}
-      <section className="py-20 max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 border-b border-[#152327]">
-        <div className="text-center max-w-3xl mx-auto mb-16">
+      {/* ❓ Perguntas Frequentes (Accordion enxuto) */}
+      <section className="py-16 max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 border-b border-[#152327]">
+        <div className="text-center max-w-2xl mx-auto mb-10">
           <span className="text-xs font-mono uppercase tracking-widest text-[#20d6c7] bg-[#122326] px-3 py-1 rounded-full border border-[#20d6c7]/30">
             Dúvidas Técnicas Frequentes
           </span>
-          <h2 className="text-3xl sm:text-4xl font-bold text-white mt-4">
+          <h2 className="text-2xl sm:text-3xl font-bold text-white mt-3">
             Perguntas & Respostas sobre a Arquitetura
           </h2>
-        </div>
-
-        <div className="space-y-4">
-          
-          <div className="bg-[#0b1316] border border-[#1a2f35] rounded-xl p-5 sm:p-6">
-            <h4 className="text-base font-bold text-white flex items-center gap-2 mb-2">
-              <span className="text-[#20d6c7]">01.</span> Por que utilizar Buckets (Object Storage) em vez de gravar imagens no disco da VM?
-            </h4>
-            <p className="text-xs sm:text-sm text-[#829fa3] leading-relaxed">
-              A máquina virtual tem armazenamento NVMe finito (ex: 45 GB). Se os usuários começarem a fazer upload de fotos e notas fiscais diretamente no disco, o filesystem atinge 100% de uso rapidamente, o que trava o banco de dados Oracle/MySQL e corrompe arquivos do Linux. O Object Storage oferece capacidade ilimitada, não consome RAM/CPU do servidor para servir imagens estáticas e distribui os arquivos globalmente via CDN.
-            </p>
-          </div>
-
-          <div className="bg-[#0b1316] border border-[#1a2f35] rounded-xl p-5 sm:p-6">
-            <h4 className="text-base font-bold text-white flex items-center gap-2 mb-2">
-              <span className="text-[#20d6c7]">02.</span> Como o Cloudflare Tunnel funciona sem abrir nenhuma porta no firewall da nuvem?
-            </h4>
-            <p className="text-xs sm:text-sm text-[#829fa3] leading-relaxed">
-              Diferente de servidores tradicionais que abrem as portas 80, 443 e 3000 para a internet e ficam expostos a varreduras de bots, o agente do Cloudflare (<code className="text-[#20d6c7]">cloudflared</code>) cria uma conexão de <em>saída reversa criptografada</em> diretamente com o datacenter mais próximo da Cloudflare. As portas de entrada permanecem 100% fechadas e blindadas na Security List da OCI.
-            </p>
-          </div>
-
-          <div className="bg-[#0b1316] border border-[#1a2f35] rounded-xl p-5 sm:p-6">
-            <h4 className="text-base font-bold text-white flex items-center gap-2 mb-2">
-              <span className="text-[#20d6c7]">03.</span> O CloudOps Hub funciona no plano gratuito vitalício da Oracle Cloud (Always Free)?
-            </h4>
-            <p className="text-xs sm:text-sm text-[#829fa3] leading-relaxed">
-              Sim! Todo o projeto foi otimizado para rodar com eficiência máxima em instâncias gratuitas da Oracle Cloud. O backend em Node.js é gerenciado pelo PM2 consumindo apenas 25 MB a 40 MB de memória RAM, permitindo rodar bancos de dados Oracle Database 23ai Free, contêineres Docker e APIs sem custos de infraestrutura.
-            </p>
-          </div>
-
-          <div className="bg-[#0b1316] border border-[#1a2f35] rounded-xl p-5 sm:p-6">
-            <h4 className="text-base font-bold text-white flex items-center gap-2 mb-2">
-              <span className="text-[#20d6c7]">04.</span> Como funciona a recuperação a desastres Point-In-Time (PITR) com Oracle RMAN?
-            </h4>
-            <p className="text-xs sm:text-sm text-[#829fa3] leading-relaxed">
-              Em caso de um comando destrutivo acidental (como um <code className="text-red-400">TRUNCATE TABLE</code> que não vai para a lixeira do banco), o RMAN utiliza os backupsets e os Archivelogs gravados para restaurar os datafiles e reaplicar as transações até o milissegundo exato anterior ao erro, reabrindo o banco com <code className="text-[#20d6c7]">OPEN RESETLOGS</code> e preservando 100% dos dados.
-            </p>
-          </div>
-
-          <div className="bg-[#0b1316] border border-[#1a2f35] rounded-xl p-5 sm:p-6">
-            <h4 className="text-base font-bold text-white flex items-center gap-2 mb-2">
-              <span className="text-[#20d6c7]">05.</span> Como o Nginx Load Balancer distribui o tráfego entre contêineres Docker?
-            </h4>
-            <p className="text-xs sm:text-sm text-[#829fa3] leading-relaxed">
-              O CloudOps Hub configura o bloco <code className="text-[#20d6c7]">upstream</code> do Nginx dinamicamente apontando para as instâncias ativas do contêiner. Utilizando o algoritmo <em>Round-Robin ponderado</em> com verificações passivas de integridade (<code className="text-[#20d6c7]">max_fails</code> e <code className="text-[#20d6c7]">fail_timeout</code>), qualquer contêiner com falha é retirado da rota em milissegundos sem que o usuário final sofra nenhum erro HTTP 502.
-            </p>
-          </div>
-
-          <div className="bg-[#0b1316] border border-[#1a2f35] rounded-xl p-5 sm:p-6">
-            <h4 className="text-base font-bold text-white flex items-center gap-2 mb-2">
-              <span className="text-[#20d6c7]">06.</span> Como o Cofre OCI Vault protege variáveis de ambiente (.env) contra vazamentos?
-            </h4>
-            <p className="text-xs sm:text-sm text-[#829fa3] leading-relaxed">
-              Em arquiteturas tradicionais, senhas ficam salvas em arquivos <code className="text-amber-400">.env</code> de texto plano no disco da máquina, correndo o risco de serem commitadas no GitHub ou lidas por invasores. Com o CloudOps Hub integrado ao OCI Vault, os segredos são criptografados por chaves mestras de Hardware (HSM AES-256) e injetados diretamente na memória do processo em tempo de execução via API autenticada por Resource Principal.
-            </p>
-          </div>
-
-          <div className="bg-[#0b1316] border border-[#1a2f35] rounded-xl p-5 sm:p-6">
-            <h4 className="text-base font-bold text-white flex items-center gap-2 mb-2">
-              <span className="text-[#20d6c7]">07.</span> O CloudOps Hub é uma evolução/melhoria em relação ao Jenkins?
-            </h4>
-            <p className="text-xs sm:text-sm text-[#829fa3] leading-relaxed">
-              Sim! Enquanto o Jenkins tradicional foi concebido há quase 20 anos em Java (consumindo 1 GB a 2 GB de memória RAM ocioso, dependendo de plugins quebradiços e expondo portas 8080 na internet com frequentes CVEs), o CloudOps Hub é uma <strong>evolução moderna e ultraleve</strong>: consome apenas 35 MB de RAM, opera com 0 vulnerabilidades (auditado pelo Snyk), blindado por Cloudflare Zero Trust sem portas abertas e unifica CI/CD, observabilidade SRE em tempo real, orquestração Docker e rotinas completas de DBA Oracle 23ai com backup RMAN num único painel.
-            </p>
-          </div>
-
-          <div className="bg-[#0b1316] border border-[#1a2f35] rounded-xl p-5 sm:p-6">
-            <h4 className="text-base font-bold text-white flex items-center gap-2 mb-2">
-              <span className="text-[#20d6c7]">08.</span> Como o CloudOps Hub se integra com Terraform e Infraestrutura como Código (IaC)?
-            </h4>
-            <p className="text-xs sm:text-sm text-[#829fa3] leading-relaxed">
-              O ecossistema é 100% compatível com manifestos <strong>Terraform (HCL)</strong>. Você pode versionar suas VCNs, Subnets privadas, Instâncias Compute e túneis no Git e provisioná-los com <code className="text-[#20d6c7]">terraform apply</code>. O CloudOps Hub assume a camada de orquestração de contêineres, observabilidade em tempo real e gestão de bancos logo após o provisionamento da máquina, garantindo zero drift de configuração.
-            </p>
-          </div>
-
-          <div className="bg-[#0b1316] border border-[#1a2f35] rounded-xl p-5 sm:p-6">
-            <h4 className="text-base font-bold text-white flex items-center gap-2 mb-2">
-              <span className="text-[#20d6c7]">09.</span> O que é a abordagem FinOps do CloudOps Hub e como ela economiza mais de R$ 40.000/ano?
-            </h4>
-            <p className="text-xs sm:text-sm text-[#829fa3] leading-relaxed">
-              Na nuvem tradicional (como AWS ou Azure), uma arquitetura contendo banco de dados relacional gerenciado, balanceador de carga, cofre de senhas e instâncias de aplicação custa facilmente mais de US$ 600/mês (~R$ 3.600/mês). O CloudOps Hub foi projetado com engenharia <strong>FinOps de alta densidade</strong>: aproveita o plano vitalício Always Free da Oracle Cloud (4 OCPUs ARM, 24 GB RAM e banco Oracle 23ai) associado ao túnel gratuito da Cloudflare, entregando o mesmo nível de resiliência corporativa com <strong>fatura de R$ 0,00</strong>.
-            </p>
-          </div>
-
-        </div>
-      </section>
-
-      {/* 🏷️ Matriz Semântica de Palavras-Chave de Busca (Google SEO Semantic Index) */}
-      <section className="py-20 max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 border-b border-[#152327]">
-        <div className="text-center max-w-3xl mx-auto mb-16">
-          <span className="text-xs font-mono uppercase tracking-widest text-[#20d6c7] bg-[#122326] px-3 py-1 rounded-full border border-[#20d6c7]/30">
-            Índice de Tópicos & Tecnologias
-          </span>
-          <h2 className="text-3xl sm:text-4xl font-bold text-white mt-4">
-            O que você encontra no CloudOps Hub
-          </h2>
-          <p className="mt-3 text-sm text-[#829fa3]">
-            Referência completa para quem busca ferramentas modernas de observabilidade SRE, infraestrutura em nuvem e cibersegurança.
+          <p className="text-xs sm:text-sm text-[#829fa3] mt-2">
+            Clique em qualquer pergunta abaixo para expandir os detalhes técnicos.
           </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+        <div className="space-y-3">
+          {[
+            {
+              n: '01',
+              q: 'Por que utilizar Buckets (Object Storage) em vez de gravar imagens no disco da VM?',
+              a: 'A VM tem disco NVMe finito (ex: 45 GB). Armazenar mídia no Object Storage evita encher o filesystem do banco de dados, reduz uso de RAM/CPU e distribui arquivos estáticos via CDN.'
+            },
+            {
+              n: '02',
+              q: 'Como o Cloudflare Tunnel funciona sem abrir portas no firewall da nuvem?',
+              a: 'O agente cloudflared abre uma conexão criptografada de saída até a borda da Cloudflare. Assim, as portas de entrada (22, 80, 3005) permanecem fechadas na Security List da OCI.'
+            },
+            {
+              n: '03',
+              q: 'O CloudOps Hub funciona no plano gratuito da Oracle Cloud (Always Free)?',
+              a: 'Sim. O backend Fastify gerenciado pelo PM2 consome ~25–40 MB de RAM, permitindo rodar observabilidade, containers Docker e bancos Oracle/MySQL em instâncias Always Free.'
+            },
+            {
+              n: '04',
+              q: 'Como funciona a recuperação Point-in-Time (PITR) com Oracle RMAN?',
+              a: 'Em caso de exclusão acidental (como TRUNCATE TABLE), o RMAN usa backupsets e Archivelogs para restaurar os datafiles e reaplicar transações até o momento anterior ao erro com OPEN RESETLOGS.'
+            },
+            {
+              n: '05',
+              q: 'Como o Cofre de Segredos protege variáveis de ambiente (.env)?',
+              a: 'Os segredos são criptografados com AES-256-GCM em vez de ficarem expostos em texto plano no Git ou em scripts, com injeção controlada em tempo de execução.'
+            },
+            {
+              n: '06',
+              q: 'Como o CloudOps Hub se integra com Terraform e Infraestrutura como Código?',
+              a: 'VCNs, subnets privadas, instâncias Compute e túneis podem ser versionados em Terraform (HCL), enquanto o CloudOps Hub cuida da observabilidade, containers e rotinas de DBA no dia a dia.'
+            }
+          ].map((item) => (
+            <details
+              key={item.n}
+              className="group bg-[#0b1316] border border-[#1a2f35]/80 rounded-xl p-4 sm:p-5 open:border-[#20d6c7]/40 transition-colors"
+            >
+              <summary className="list-none cursor-pointer flex items-center justify-between gap-3 text-sm sm:text-base font-semibold text-white">
+                <span className="flex items-center gap-2.5">
+                  <span className="text-[#20d6c7] font-mono text-xs">{item.n}.</span>
+                  {item.q}
+                </span>
+                <span className="text-[#20d6c7] text-lg leading-none transition-transform group-open:rotate-45">+</span>
+              </summary>
+              <p className="text-xs sm:text-sm text-[#94aeb2] leading-relaxed mt-3 pt-3 border-t border-[#15252a]">
+                {item.a}
+              </p>
+            </details>
+          ))}
+        </div>
+      </section>
+
+      {/* 🏷️ Índice de Tópicos & Tecnologias (Recolhível para manter a página limpa) */}
+      <section className="py-10 max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 border-b border-[#152327]">
+        <details className="group bg-[#0b1316]/70 border border-[#182b30] rounded-2xl p-5">
+          <summary className="list-none cursor-pointer flex items-center justify-between text-sm font-semibold text-[#cbd5e1]">
+            <span>Índice de Tópicos & Tecnologias do CloudOps Hub</span>
+            <span className="text-xs font-mono text-[#20d6c7] group-open:hidden">Expandir +</span>
+            <span className="text-xs font-mono text-[#20d6c7] hidden group-open:inline">Recolher −</span>
+          </summary>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mt-6">
           
           <div className="bg-[#0b1316] border border-[#182b30] rounded-2xl p-6">
             <div className="w-9 h-9 rounded-lg bg-[#142629] text-[#20d6c7] flex items-center justify-center mb-4">
@@ -1176,6 +1140,7 @@ export default function LandingPage() {
           </div>
 
         </div>
+        </details>
       </section>
 
       {/* 🧑‍💻 Sobre o Criador & Engenharia */}
